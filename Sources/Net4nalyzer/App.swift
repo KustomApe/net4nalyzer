@@ -16,7 +16,7 @@ final class AppModel: ObservableObject {
         info.start()
         processes.start()
         devices.onAutoTick = { [weak self] in self?.scanDevices() }
-        SnapshotRunner.runIfRequested()
+        SnapshotRunner.runIfRequested(model: self)
     }
 
     func scanDevices() {

@@ -50,6 +50,13 @@ struct DevicesView: View {
                     Toggle("2分ごとに自動スキャン", isOn: $scanner.autoRescan).toggleStyle(.checkbox)
                     Toggle("オフラインも表示", isOn: $showOffline).toggleStyle(.checkbox)
                     TextField("検索", text: $search).textFieldStyle(.roundedBorder).frame(width: 160)
+                    Button {
+                        DeviceCSV.save(filtered)
+                    } label: {
+                        Label("CSV 書き出し", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(filtered.isEmpty)
+                    .help("表示中の機器（検索・ネットワーク・オフライン表示の絞り込みを反映）を CSV で保存します")
                 }
                 if networkChoices.count > 1 {
                     Picker("ネットワーク", selection: $networkFilter) {

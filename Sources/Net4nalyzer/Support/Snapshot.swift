@@ -7,8 +7,11 @@ extension Notification.Name {
 
 /// Debug aid: with NET4NALYZER_SNAPSHOT=<dir>, renders every section of the main window to PNG and quits.
 enum SnapshotRunner {
+    @MainActor static weak var model: AppModel?
+
     @MainActor
-    static func runIfRequested() {
+    static func runIfRequested(model: AppModel) {
+        self.model = model
         guard let dir = ProcessInfo.processInfo.environment["NET4NALYZER_SNAPSHOT"] else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(10))
@@ -19,6 +22,10 @@ enum SnapshotRunner {
                       let view = window.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
                 view.cacheDisplay(in: view.bounds, to: rep)
+                if section == .devices, let model = SnapshotRunner.model {
+                    try? DeviceCSV.make(model.devices.devices).write(
+                        to: URL(fileURLWithPath: dir).appendingPathComponent("devices.csv"), atomically: true, encoding: .utf8)
+                }
                 try? rep.representation(using: .png, properties: [:])?
                     .write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(section.rawValue).png"))
             }
