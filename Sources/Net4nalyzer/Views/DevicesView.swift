@@ -15,7 +15,7 @@ struct DevicesView: View {
         scanner.devices.filter { d in
             (showOffline || d.isOnline) &&
             (networkFilter == nil || d.interface == networkFilter) &&
-            (search.isEmpty || [d.displayName, d.ip, d.mac ?? "", d.vendor ?? "", d.hostName ?? "", d.model ?? "", d.kindLabel]
+            (search.isEmpty || [d.displayName, d.ip, d.mac ?? "", d.vendor ?? "", d.hostName ?? "", d.model ?? "", d.kindLabel, d.clues.joined()]
                 .contains { $0.localizedCaseInsensitiveContains(search) })
         }
     }
@@ -78,7 +78,7 @@ struct DevicesView: View {
                                     if d.isThisDevice { badge("この Mac", .blue) }
                                     if scanner.isNew(d) { badge("新規", .orange) }
                                 }
-                                Text([d.model ?? d.kindLabel, d.hostName.flatMap { $0 == d.displayName ? nil : $0 }, networkChoices.count > 1 ? d.networkLabel : nil].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                                Text([d.model ?? d.upnp?.modelName ?? d.kindLabel, d.hostName.flatMap { $0 == d.displayName ? nil : $0 }, networkChoices.count > 1 ? d.networkLabel : nil].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .opacity(d.isOnline ? 1 : 0.5)
@@ -159,6 +159,9 @@ struct DevicesView: View {
         case .resolving:
             ProgressView().controlSize(.small)
             Text("ホスト名・メーカーを照会中…").font(.caption).foregroundStyle(.secondary)
+        case .identifying:
+            ProgressView().controlSize(.small)
+            Text("機器を識別中（UPnP・mDNS・NetBIOS・ポート）…").font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -167,6 +170,7 @@ struct DevicesView: View {
             HStack(alignment: .top, spacing: 24) {
                 VStack(spacing: 6) {
                     InfoRow(label: "種類", value: d.kindLabel)
+                    InfoRow(label: "OS の推定", value: d.osHint)
                     InfoRow(label: "モデル", value: d.model)
                     InfoRow(label: "Bonjour 名", value: d.bonjourName)
                     InfoRow(label: "ホスト名", value: d.hostName)
@@ -177,6 +181,12 @@ struct DevicesView: View {
                     InfoRow(label: "MAC アドレス", value: d.mac)
                     InfoRow(label: "メーカー", value: d.vendor)
                     InfoRow(label: "初回検出", value: d.firstSeen.formatted(date: .abbreviated, time: .shortened))
+                }
+            }
+            if !d.clues.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("識別の手がかり").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(d.clues, id: \.self) { Text("・" + $0).font(.caption).textSelection(.enabled) }
                 }
             }
             if !d.services.isEmpty {

@@ -20,16 +20,67 @@ struct LANDevice: Identifiable, Codable, Equatable {
     /// Interface the device was seen on (en0, en1…) and a readable label ("Wi-Fi", "有線").
     var interface: String?
     var networkLabel: String?
+    // Results of active identification probes.
+    var mdnsName: String?
+    var netbiosName: String?
+    var upnp: UPnPInfo?
+    var openPorts: [Int]?
+    var tlsName: String?
+    var httpTitle: String?
+    var ttl: Int?
 
     var displayName: String {
-        nickname ?? bonjourName ?? hostName ?? (isGateway ? "ルーター" : isThisDevice ? "この Mac" : vendor ?? "不明なデバイス")
+        nickname ?? bonjourName ?? upnp?.displayName ?? netbiosName ?? mdnsName ?? hostName ?? inferredName
+            ?? (isGateway ? "ルーター" : isThisDevice ? "この Mac" : vendor ?? "不明なデバイス")
+    }
+
+    private var ports: Set<Int> { Set(openPorts ?? []) }
+
+    /// A product guess from probe results, used when the device gives no name of its own.
+    var inferredName: String? {
+        if let t = tlsName, t.uppercased().contains("TPRI") { return "TP-Link スマートデバイス (Tapo/Kasa)" }
+        if ports.contains(62078) { return "iPhone / iPad" }
+        if ports.contains(8009) || ports.contains(8008) { return "Chromecast / Google TV" }
+        if ports.contains(9100) || ports.contains(631) { return "プリンター" }
+        if ports.contains(3389) { return "Windows PC" }
+        if ports.contains(554) { return "ネットワークカメラ / レコーダー" }
+        if let title = httpTitle { return title }
+        if let t = tlsName, !t.isEmpty, t != ip { return t }
+        return nil
+    }
+
+    /// Operating system family guessed from the ping reply's TTL (on a LAN it arrives undecremented).
+    var osHint: String? {
+        guard let ttl else { return nil }
+        switch ttl {
+        case ...64: return "macOS / iOS / Android / Linux 系"
+        case ...128: return "Windows 系"
+        default: return "組み込み機器（家電・ネットワーク機器など）"
+        }
+    }
+
+    /// Evidence shown in the detail pane, so a guess can be judged.
+    var clues: [String] {
+        var c: [String] = []
+        if let n = bonjourName { c.append("Bonjour 名: \(n)") }
+        if let n = mdnsName { c.append("mDNS 名: \(n)") }
+        if let n = netbiosName { c.append("NetBIOS 名: \(n)") }
+        if let h = hostName { c.append("DNS 逆引き: \(h)") }
+        if let u = upnp {
+            c.append("UPnP: " + [u.friendlyName, u.manufacturer, u.modelName, u.modelNumber].compactMap { $0 }.joined(separator: " / "))
+        }
+        if let t = tlsName { c.append("TLS 証明書: \(t)") }
+        if let t = httpTitle { c.append("Web ページ: \(t)") }
+        if let p = openPorts, !p.isEmpty { c.append("開いているポート: " + p.map(String.init).joined(separator: ", ")) }
+        if let ttl, let os = osHint { c.append("TTL \(ttl) → \(os)") }
+        return c
     }
 
     var ipSortKey: UInt32 {
         ip.split(separator: ".").compactMap { UInt32($0) }.reduce(0) { $0 << 8 | $1 }
     }
 
-    enum Kind: String { case router, mac, desktop, phone, tablet, tv, speaker, printer, nas, homeKit, computer, unknown }
+    enum Kind: String { case router, mac, desktop, phone, tablet, tv, speaker, printer, nas, homeKit, camera, computer, appliance, unknown }
 
     var kind: Kind {
         if isGateway { return .router }
@@ -47,6 +98,16 @@ struct LANDevice: Identifiable, Codable, Equatable {
         if s.contains("_airplay._tcp") || s.contains("_raop._tcp") { return .speaker }
         if s.contains("_companion-link._tcp") { return .phone }
         if s.contains("_ssh._tcp") || s.contains("_rfb._tcp") || s.contains("_workstation._tcp") { return .computer }
+        // Active probe evidence.
+        let deviceType = upnp?.deviceType ?? ""
+        if ports.contains(62078) { return .phone }
+        if ports.contains(8008) || ports.contains(8009) || deviceType.contains("MediaRenderer") { return .tv }
+        if ports.contains(9100) || ports.contains(631) || deviceType.contains("Printer") { return .printer }
+        if ports.contains(554) { return .camera }
+        if deviceType.contains("MediaServer") { return .nas }
+        if tlsName?.uppercased().contains("TPRI") == true || ports.contains(1883) { return .homeKit }
+        if ports.contains(3389) || ports.contains(445) || netbiosName != nil { return .computer }
+        if let ttl, ttl > 128 { return .appliance }
         return .unknown
     }
 
@@ -62,7 +123,9 @@ struct LANDevice: Identifiable, Codable, Equatable {
         case .printer: "プリンター / スキャナー"
         case .nas: "ファイル共有 / NAS"
         case .homeKit: "スマートホーム"
+        case .camera: "カメラ"
         case .computer: "コンピューター"
+        case .appliance: "家電 / IoT 機器"
         case .unknown: "不明"
         }
     }
@@ -79,7 +142,9 @@ struct LANDevice: Identifiable, Codable, Equatable {
         case .printer: "printer"
         case .nas: "externaldrive.connected.to.line.below"
         case .homeKit: "homekit"
+        case .camera: "web.camera"
         case .computer: "pc"
+        case .appliance: "powerplug"
         case .unknown: "questionmark.square.dashed"
         }
     }
@@ -107,7 +172,7 @@ struct LocalNetwork: Hashable {
 /// Finds devices on the local IPv4 subnets: ICMP sweep, ARP cache, Bonjour and reverse DNS.
 @MainActor
 final class DeviceScanner: ObservableObject {
-    enum Phase: Equatable { case idle, pinging(done: Int, total: Int), bonjour, resolving }
+    enum Phase: Equatable { case idle, pinging(done: Int, total: Int), bonjour, resolving, identifying }
 
     @Published private(set) var devices: [LANDevice] = []
     @Published private(set) var phase: Phase = .idle
@@ -181,17 +246,20 @@ final class DeviceScanner: ObservableObject {
 
             // 1. ICMP sweep, a batch at a time.
             var alive: [String: Double] = [:]
+            var ttls: [String: Int] = [:]
             let batch = 48
             for start in stride(from: 0, to: hosts.count, by: batch) {
                 phase = .pinging(done: start, total: hosts.count)
                 let slice = hosts[start..<min(start + batch, hosts.count)]
-                let found = await withTaskGroup(of: (String, Double?).self) { group in
+                let found = await withTaskGroup(of: (String, (rtt: Double, ttl: Int?)?).self) { group in
                     for ip in slice { group.addTask { (ip, await Self.ping(ip)) } }
-                    var out: [(String, Double?)] = []
+                    var out: [(String, (rtt: Double, ttl: Int?)?)] = []
                     for await r in group { out.append(r) }
                     return out
                 }
-                for (ip, rtt) in found { if let rtt { alive[ip] = rtt } }
+                for (ip, reply) in found {
+                    if let reply { alive[ip] = reply.rtt; ttls[ip] = reply.ttl }
+                }
             }
 
             // 2. ARP cache (MAC addresses; also hosts that ignore ping).
@@ -218,6 +286,7 @@ final class DeviceScanner: ObservableObject {
                 d.isOnline = true
                 d.lastSeen = now
                 d.rtt = alive[ip]
+                if let ttl = ttls[ip] { d.ttl = ttl }
                 d.isGateway = gateways.contains(ip)
                 d.isThisDevice = ownIPs.contains(ip)
                 d.interface = networkOf[ip]?.interface
@@ -232,6 +301,28 @@ final class DeviceScanner: ObservableObject {
                     if d.hostName == nil { d.hostName = b.hostName }
                 }
                 if d.isThisDevice, d.bonjourName == nil { d.bonjourName = Host.current().localizedName }
+                byIP[ip] = d
+            }
+            devices = byIP.values.sorted { $0.ipSortKey < $1.ipSortKey }
+
+            // 5. Active identification: UPnP for everyone, then per-device probes.
+            phase = .identifying
+            let upnp = await DeviceProbe.ssdp(from: Array(ownIPs))
+            let targets = ips.filter { !ownIPs.contains($0) }
+            let probes = await withTaskGroup(of: (String, ProbeResult).self) { group in
+                for ip in targets { group.addTask { (ip, await DeviceProbe.probe(ip, upnp: upnp[ip])) } }
+                var out: [String: ProbeResult] = [:]
+                for await (ip, r) in group { out[ip] = r }
+                return out
+            }
+            for (ip, p) in probes {
+                guard var d = byIP[ip] else { continue }
+                d.mdnsName = p.mdnsName ?? d.mdnsName
+                d.netbiosName = p.netbiosName ?? d.netbiosName
+                d.upnp = p.upnp ?? d.upnp
+                d.openPorts = p.openPorts
+                d.tlsName = p.tlsName ?? d.tlsName
+                d.httpTitle = p.httpTitle ?? d.httpTitle
                 byIP[ip] = d
             }
             devices = byIP.values.sorted { $0.ipSortKey < $1.ipSortKey }
@@ -274,10 +365,12 @@ final class DeviceScanner: ObservableObject {
         return (lo...hi).map { "\($0 >> 24).\($0 >> 16 & 255).\($0 >> 8 & 255).\($0 & 255)" }
     }
 
-    nonisolated static func ping(_ ip: String) async -> Double? {
+    nonisolated static func ping(_ ip: String) async -> (rtt: Double, ttl: Int?)? {
         guard let out = await Shell.run("/sbin/ping", ["-n", "-c", "1", "-t", "1", ip], timeout: 3),
-              let r = out.range(of: #"time=([0-9.]+)"#, options: .regularExpression) else { return nil }
-        return Double(out[r].dropFirst(5))
+              let r = out.range(of: #"time=([0-9.]+)"#, options: .regularExpression),
+              let rtt = Double(out[r].dropFirst(5)) else { return nil }
+        let ttl = out.range(of: #"ttl=([0-9]+)"#, options: .regularExpression).flatMap { Int(out[$0].dropFirst(4)) }
+        return (rtt, ttl)
     }
 
     /// `arp -an` lines: "? (192.168.1.1) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]"

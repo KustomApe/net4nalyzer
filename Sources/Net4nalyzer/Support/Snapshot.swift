@@ -14,7 +14,7 @@ enum SnapshotRunner {
             try? await Task.sleep(for: .seconds(10))
             for section in Section.allCases {
                 NotificationCenter.default.post(name: .selectSection, object: section.rawValue)
-                try? await Task.sleep(for: .seconds(section == .devices ? 22 : 1.5))
+                try? await Task.sleep(for: .seconds(section == .devices ? 40 : 1.5))
                 guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true || $0.title == section.title }),
                       let view = window.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
