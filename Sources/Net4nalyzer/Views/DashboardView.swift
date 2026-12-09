@@ -8,6 +8,9 @@ struct DashboardView: View {
     @EnvironmentObject private var info: NetworkInfoMonitor
     @EnvironmentObject private var speedTest: SpeedTestRunner
     @EnvironmentObject private var processes: ProcessTrafficMonitor
+    @EnvironmentObject private var auditor: SecurityAuditor
+    @EnvironmentObject private var connections: ConnectionMonitor
+    @EnvironmentObject private var events: SecurityEventLog
 
     private let columns = [GridItem(.adaptive(minimum: 190), spacing: 12)]
 
@@ -31,6 +34,8 @@ struct DashboardView: View {
                          systemImage: info.connectionType == "Wi-Fi" ? "wifi" : "cable.connector",
                          tint: info.isConnected ? .green : .red)
             }
+
+            securitySummary
 
             Card(title: "リアルタイム帯域（直近2分）", systemImage: "chart.xyaxis.line") {
                 HStack(spacing: 16) {
@@ -87,6 +92,36 @@ struct DashboardView: View {
                     .frame(height: 150)
             }
         }
+    }
+
+    private var securitySummary: some View {
+        let inboundInternet = connections.inboundConnections.filter { $0.scope == .internet }.count
+        let problems = auditor.checks.filter { $0.status <= .warn }
+        let alert = events.unacknowledgedSerious > 0 || inboundInternet > 0 || problems.contains { $0.status == .bad }
+        return Button { selection = events.unacknowledgedSerious > 0 ? .events : .security } label: {
+            HStack(spacing: 12) {
+                Image(systemName: alert ? "exclamationmark.shield.fill" : problems.isEmpty ? "checkmark.shield.fill" : "shield.lefthalf.filled")
+                    .font(.title2)
+                    .foregroundStyle(alert ? .red : problems.isEmpty ? .green : .orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(alert ? "セキュリティ：確認が必要です" : problems.isEmpty ? "セキュリティ：問題は見つかっていません" : "セキュリティ：要確認の項目があります")
+                        .font(.headline)
+                    Text([
+                        auditor.checks.isEmpty ? "診断中…" : "スコア \(auditor.score)",
+                        problems.isEmpty ? nil : problems.prefix(3).map(\.title).joined(separator: "、"),
+                        events.unacknowledgedSerious > 0 ? "未確認イベント \(events.unacknowledgedSerious) 件" : nil,
+                        inboundInternet > 0 ? "インターネットから着信 \(inboundInternet) 件" : nil,
+                    ].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var isRunning: Bool {

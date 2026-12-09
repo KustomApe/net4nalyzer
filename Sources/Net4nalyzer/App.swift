@@ -8,14 +8,25 @@ final class AppModel: ObservableObject {
     let processes = ProcessTrafficMonitor()
     let speedTest = SpeedTestRunner()
     let devices = DeviceScanner()
+    let events = SecurityEventLog()
+    let connections = ConnectionMonitor()
+    let auditor = SecurityAuditor()
 
     init() {
+        devices.events = events
+        connections.events = events
+        auditor.events = events
+        auditor.connections = connections
         info.onGatewayChange = { [weak latency] gw in latency?.setGateway(gw) }
         bandwidth.start()
         latency.start()
         info.start()
         processes.start()
+        connections.start()
+        auditor.start()
         devices.onAutoTick = { [weak self] in self?.scanDevices() }
+        // With automatic rescans on, watch the LAN from launch (new devices, ARP spoofing).
+        if devices.autoRescan { scanDevices() }
         SnapshotRunner.runIfRequested(model: self)
     }
 
@@ -55,6 +66,9 @@ struct Net4nalyzerApp: App {
                 .environmentObject(model.processes)
                 .environmentObject(model.speedTest)
                 .environmentObject(model.devices)
+                .environmentObject(model.events)
+                .environmentObject(model.connections)
+                .environmentObject(model.auditor)
                 .frame(minWidth: 900, minHeight: 620)
         }
         .defaultSize(width: 1100, height: 760)
@@ -66,8 +80,9 @@ struct Net4nalyzerApp: App {
                 .environmentObject(model.latency)
                 .environmentObject(model.info)
                 .environmentObject(model.speedTest)
+                .environmentObject(model.events)
         } label: {
-            MenuBarLabel(bandwidth: model.bandwidth)
+            MenuBarLabel(bandwidth: model.bandwidth, events: model.events)
         }
         .menuBarExtraStyle(.window)
     }
@@ -75,11 +90,13 @@ struct Net4nalyzerApp: App {
 
 struct MenuBarLabel: View {
     @ObservedObject var bandwidth: BandwidthMonitor
+    @ObservedObject var events: SecurityEventLog
 
     var body: some View {
         let down = Format.compactByteRate(bandwidth.current.download)
         let up = Format.compactByteRate(bandwidth.current.upload)
-        Text("↓\(down) ↑\(up)")
+        // A warning sign in the menu bar while there are unreviewed security events.
+        Text("\(events.unacknowledgedSerious > 0 ? "⚠︎ " : "")↓\(down) ↑\(up)")
             .monospacedDigit()
     }
 }

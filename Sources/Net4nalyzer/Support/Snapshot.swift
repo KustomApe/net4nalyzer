@@ -18,6 +18,12 @@ enum SnapshotRunner {
             for section in Section.allCases {
                 NotificationCenter.default.post(name: .selectSection, object: section.rawValue)
                 try? await Task.sleep(for: .seconds(section == .devices ? 40 : 1.5))
+                // NET4NALYZER_SNAPSHOT_HEIGHT=<pt> renders a taller window, to see long pages whole.
+                if let h = ProcessInfo.processInfo.environment["NET4NALYZER_SNAPSHOT_HEIGHT"].flatMap(Double.init),
+                   let w = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true }), w.frame.height != h {
+                    w.setFrame(NSRect(x: w.frame.minX, y: w.frame.minY, width: w.frame.width, height: h), display: true)
+                    try? await Task.sleep(for: .seconds(1))
+                }
                 guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true || $0.title == section.title }),
                       let view = window.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }

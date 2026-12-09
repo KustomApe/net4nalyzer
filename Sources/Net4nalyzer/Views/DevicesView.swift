@@ -5,6 +5,7 @@ struct DevicesView: View {
     @EnvironmentObject private var scanner: DeviceScanner
     @State private var search = ""
     @State private var showOffline = true
+    @State private var untrustedOnly = false
     /// nil = all networks.
     @State private var networkFilter: String?
     @State private var selection: LANDevice.ID?
@@ -14,6 +15,7 @@ struct DevicesView: View {
     private var filtered: [LANDevice] {
         scanner.devices.filter { d in
             (showOffline || d.isOnline) &&
+            (!untrustedOnly || !d.isTrusted) &&
             (networkFilter == nil || d.interface == networkFilter) &&
             (search.isEmpty || [d.displayName, d.ip, d.mac ?? "", d.vendor ?? "", d.hostName ?? "", d.model ?? "", d.kindLabel, d.clues.joined()]
                 .contains { $0.localizedCaseInsensitiveContains(search) })
@@ -29,8 +31,9 @@ struct DevicesView: View {
                 StatTile(title: "最終スキャン",
                          value: scanner.lastScan?.formatted(date: .omitted, time: .shortened) ?? "—",
                          caption: scanner.subnetDescription, systemImage: "clock", tint: .blue)
-                StatTile(title: "種類", value: kindSummary, caption: "Bonjour・逆引き・MAC から推定",
-                         systemImage: "square.grid.2x2", tint: .purple)
+                StatTile(title: "未確認の機器", value: scanner.lastScan == nil ? "—" : "\(scanner.untrustedOnline.count) 台",
+                         caption: "右クリック →「信頼する」で自分の機器として登録",
+                         systemImage: "questionmark.diamond.fill", tint: scanner.untrustedOnline.isEmpty ? .green : .orange)
             }
 
             Card {
@@ -48,7 +51,9 @@ struct DevicesView: View {
 
                     Spacer()
                     Toggle("2分ごとに自動スキャン", isOn: $scanner.autoRescan).toggleStyle(.checkbox)
+                        .help("オンにすると起動時から LAN を見張り、新しい機器やルーターのなりすましをセキュリティログに記録します")
                     Toggle("オフラインも表示", isOn: $showOffline).toggleStyle(.checkbox)
+                    Toggle("未確認のみ", isOn: $untrustedOnly).toggleStyle(.checkbox)
                     TextField("検索", text: $search).textFieldStyle(.roundedBorder).frame(width: 160)
                     Button {
                         DeviceCSV.save(filtered)
@@ -69,6 +74,9 @@ struct DevicesView: View {
                     .pickerStyle(.segmented)
                     .fixedSize()
                 }
+                ForEach(scanner.spoofWarnings, id: \.self) { w in
+                    Label(w + "（ARP スプーフィングの疑い）", systemImage: "xmark.octagon.fill").font(.callout).foregroundStyle(.red)
+                }
                 if let note = scanner.note {
                     Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                 }
@@ -84,6 +92,8 @@ struct DevicesView: View {
                                     Text(d.displayName).fontWeight(.medium)
                                     if d.isThisDevice { badge("この Mac", .blue) }
                                     if scanner.isNew(d) { badge("新規", .orange) }
+                                    if d.isTrusted && !d.isThisDevice { Image(systemName: "checkmark.seal.fill").font(.caption).foregroundStyle(.green).help("信頼済み") }
+                                    if !d.isTrusted && d.isOnline { badge("未確認", .pink) }
                                 }
                                 Text([d.model ?? d.upnp?.modelName ?? d.kindLabel, d.hostName.flatMap { $0 == d.displayName ? nil : $0 }, networkChoices.count > 1 ? d.networkLabel : nil].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             }
@@ -112,6 +122,11 @@ struct DevicesView: View {
                 .contextMenu(forSelectionType: LANDevice.ID.self) { ids in
                     if let ip = ids.first, let d = scanner.devices.first(where: { $0.ip == ip }) {
                         Button("名前を付ける…") { newName = d.nickname ?? ""; renaming = d }
+                        if d.trusted == true {
+                            Button("信頼を取り消す") { scanner.setTrusted(d, false) }
+                        } else if !d.isThisDevice {
+                            Button("信頼する（自分の機器）") { scanner.setTrusted(d, true) }
+                        }
                         Button("IP アドレスをコピー") { copy(d.ip) }
                         if let mac = d.mac { Button("MAC アドレスをコピー") { copy(mac) } }
                         Divider()
@@ -121,9 +136,13 @@ struct DevicesView: View {
                 .frame(minHeight: 360)
 
                 HStack {
-                    Text("右クリックで名前を付けられます。デバイスの情報は次回起動時も保持されます。")
+                    Text("右クリックで名前を付けたり「信頼する」にできます。見覚えのない「未確認」の機器は、Wi-Fi に無断で接続している可能性があります。")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
+                    Button("オンラインの機器をすべて信頼") { scanner.trustAllOnline() }
+                        .buttonStyle(.borderless).font(.caption)
+                        .disabled(scanner.untrustedOnline.isEmpty)
+                        .help("今つながっている機器がすべて自分のものだと確認できた場合に使います")
                     Button("オフラインの機器を削除") { scanner.forgetOffline() }
                         .buttonStyle(.borderless).font(.caption)
                 }
@@ -188,6 +207,7 @@ struct DevicesView: View {
                     InfoRow(label: "MAC アドレス", value: d.mac)
                     InfoRow(label: "メーカー", value: d.vendor)
                     InfoRow(label: "初回検出", value: d.firstSeen.formatted(date: .abbreviated, time: .shortened))
+                    InfoRow(label: "信頼", value: d.isThisDevice ? "この Mac" : d.isTrusted ? "信頼済み" : "未確認")
                 }
             }
             if !d.clues.isEmpty {
@@ -204,14 +224,6 @@ struct DevicesView: View {
     }
 
     private var networkChoices: [LocalNetwork] { scanner.scannedNetworks }
-
-    private var kindSummary: String {
-        let kinds = Dictionary(grouping: scanner.devices.filter(\.isOnline), by: \.kind)
-            .filter { $0.key != .unknown }
-            .sorted { $0.value.count > $1.value.count }
-        guard !kinds.isEmpty else { return "—" }
-        return "\(kinds.count) 種類"
-    }
 
     private func badge(_ text: String, _ color: Color) -> some View {
         Text(text).font(.caption2.weight(.semibold))

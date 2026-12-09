@@ -5,6 +5,7 @@ struct MenuBarPanel: View {
     @EnvironmentObject private var latency: LatencyMonitor
     @EnvironmentObject private var info: NetworkInfoMonitor
     @EnvironmentObject private var speedTest: SpeedTestRunner
+    @EnvironmentObject private var events: SecurityEventLog
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -41,6 +42,26 @@ struct MenuBarPanel: View {
                     }
                 }
                 .font(.callout)
+            }
+
+            if events.unacknowledgedSerious > 0, let latest = events.unacknowledged.first(where: { $0.severity >= .warning }) {
+                Divider()
+                Button {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                    NotificationCenter.default.post(name: .selectSection, object: Section.events.rawValue)
+                } label: {
+                    HStack(alignment: .top) {
+                        Image(systemName: "exclamationmark.shield.fill").foregroundStyle(latest.severity == .critical ? .red : .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("未確認のセキュリティイベント \(events.unacknowledgedSerious) 件").font(.callout.weight(.semibold))
+                            Text(latest.title).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
 
             Divider()

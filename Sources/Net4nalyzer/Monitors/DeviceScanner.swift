@@ -28,6 +28,10 @@ struct LANDevice: Identifiable, Codable, Equatable {
     var tlsName: String?
     var httpTitle: String?
     var ttl: Int?
+    /// Marked by the user as their own / known device. Untrusted devices are flagged.
+    var trusted: Bool?
+
+    var isTrusted: Bool { trusted == true || isThisDevice }
 
     var displayName: String {
         nickname ?? bonjourName ?? upnp?.displayName ?? netbiosName ?? mdnsName ?? hostName ?? inferredName
@@ -180,7 +184,13 @@ final class DeviceScanner: ObservableObject {
     @Published private(set) var subnetDescription: String?
     @Published private(set) var scannedNetworks: [LocalNetwork] = []
     @Published private(set) var note: String?
-    @Published var autoRescan = false { didSet { scheduleAuto() } }
+    @Published var autoRescan = UserDefaults.standard.bool(forKey: "autoRescan") {
+        didSet { UserDefaults.standard.set(autoRescan, forKey: "autoRescan"); scheduleAuto() }
+    }
+    /// ARP spoofing findings from the latest scan (gateway MAC changed, one MAC on several IPs).
+    @Published private(set) var spoofWarnings: [String] = []
+
+    weak var events: SecurityEventLog?
 
     private var autoTimer: Timer?
     private let storeURL: URL = {
@@ -192,6 +202,7 @@ final class DeviceScanner: ObservableObject {
 
     var isScanning: Bool { phase != .idle }
     var onlineCount: Int { devices.filter(\.isOnline).count }
+    var untrustedOnline: [LANDevice] { devices.filter { $0.isOnline && !$0.isTrusted } }
 
     init() {
         if let data = try? Data(contentsOf: storeURL),
@@ -199,6 +210,19 @@ final class DeviceScanner: ObservableObject {
             for i in saved.indices { saved[i].isOnline = false; saved[i].rtt = nil }
             devices = saved.sorted { $0.ipSortKey < $1.ipSortKey }
         }
+        scheduleAuto()
+    }
+
+    func setTrusted(_ device: LANDevice, _ trusted: Bool) {
+        guard let i = devices.firstIndex(where: { $0.ip == device.ip }) else { return }
+        devices[i].trusted = trusted
+        save()
+    }
+
+    /// Trust every device currently online (for a first setup at home).
+    func trustAllOnline() {
+        for i in devices.indices where devices[i].isOnline { devices[i].trusted = true }
+        save()
     }
 
     /// Devices seen for the first time during the latest scan (only meaningful after the first scan ever).
@@ -280,6 +304,9 @@ final class DeviceScanner: ObservableObject {
             let ownIPs = Set(plans.map(\.net.ip))
 
             var byIP = Dictionary(uniqueKeysWithValues: devices.map { ($0.ip, $0) })
+            let hadHistory = !devices.isEmpty
+            let knownMACs = Set(devices.compactMap(\.mac))
+            var spoof: [String] = []
             for key in byIP.keys { byIP[key]?.isOnline = false; byIP[key]?.rtt = nil }
             for ip in ips {
                 var d = byIP[ip] ?? LANDevice(ip: ip, firstSeen: now, lastSeen: now)
@@ -291,7 +318,22 @@ final class DeviceScanner: ObservableObject {
                 d.isThisDevice = ownIPs.contains(ip)
                 d.interface = networkOf[ip]?.interface
                 d.networkLabel = networkOf[ip]?.label
-                if let mac = arp[ip], mac != "02:00:00:00:00:00" { d.mac = mac; d.vendor = OUI.vendor(for: mac) }
+                if let mac = arp[ip], mac != "02:00:00:00:00:00" {
+                    // The router's MAC changing is the classic sign of ARP spoofing (a man-in-the-middle).
+                    if d.isGateway, let old = d.mac, old != mac {
+                        let msg = "ルーター \(ip) の MAC アドレスが \(old) から \(mac) に変わりました"
+                        spoof.append(msg)
+                        events?.record(.critical, .arp, "ルーターのなりすましの疑い",
+                                       msg + "。ルーターを交換していなければ、LAN 内の機器が通信を横取りしている可能性があります。",
+                                       key: "gwmac|\(ip)|\(mac)", quiet: 86400)
+                    }
+                    // A known device that moved to a new IP keeps its trust and name.
+                    if d.mac == nil, let prior = devices.first(where: { $0.mac == mac && $0.ip != ip }) {
+                        d.trusted = d.trusted ?? prior.trusted
+                        d.nickname = d.nickname ?? prior.nickname
+                    }
+                    d.mac = mac; d.vendor = OUI.vendor(for: mac)
+                }
                 if let name = names[ip] { d.hostName = name }
                 if let b = bonjour[ip] {
                     d.bonjourName = b.name ?? d.bonjourName
@@ -304,6 +346,28 @@ final class DeviceScanner: ObservableObject {
                 byIP[ip] = d
             }
             devices = byIP.values.sorted { $0.ipSortKey < $1.ipSortKey }
+
+            // One MAC answering for several IPs, one of them the router, means someone claims to be the router.
+            let gatewayMACs = Set(devices.filter { $0.isOnline && $0.isGateway }.compactMap(\.mac))
+            for (mac, group) in Dictionary(grouping: devices.filter { $0.isOnline && $0.mac != nil }, by: { $0.mac! }) where group.count > 1 {
+                guard gatewayMACs.contains(mac) else { continue }
+                let ipsText = group.map(\.ip).sorted().joined(separator: ", ")
+                let msg = "MAC アドレス \(mac) がルーターを含む複数の IP (\(ipsText)) で応答しています"
+                spoof.append(msg)
+                events?.record(.critical, .arp, "ARP スプーフィングの疑い", msg + "。通信が盗聴・改ざんされている可能性があります。",
+                               key: "dupmac|\(mac)|\(ipsText)", quiet: 86400)
+            }
+            spoofWarnings = spoof
+
+            // Devices never seen before (after the very first scan).
+            if hadHistory {
+                for d in devices where d.isOnline && d.firstSeen == now && !d.isThisDevice && !(d.mac.map(knownMACs.contains) ?? false) {
+                    events?.record(.warning, .device, "新しい機器が LAN に接続しました: \(d.ip)",
+                                   [d.vendor, d.hostName ?? d.bonjourName, d.networkLabel].compactMap { $0 }.joined(separator: " · ")
+                                       + "\n心当たりがなければ Wi-Fi のパスワードを変更してください。",
+                                   key: "newdev|\(d.ip)|\(d.mac ?? "")", quiet: 86400)
+                }
+            }
 
             // 5. Active identification: UPnP for everyone, then per-device probes.
             phase = .identifying
