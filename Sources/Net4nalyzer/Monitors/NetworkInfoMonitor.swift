@@ -1,0 +1,239 @@
+import Foundation
+import Network
+import CoreWLAN
+import SystemConfiguration
+
+struct WiFiInfo: Equatable {
+    var ssid: String?
+    var rssi: Int
+    var noise: Int
+    var txRate: Double
+    var channel: Int?
+    var band: String?
+    var channelWidth: String?
+    var phyMode: String?
+    var security: String?
+
+    var snr: Int { rssi - noise }
+
+    /// 0...4 bars from RSSI.
+    var bars: Int {
+        switch rssi {
+        case (-55)...: 4
+        case (-67)...: 3
+        case (-75)...: 2
+        case (-85)...: 1
+        default: 0
+        }
+    }
+
+    var qualityLabel: String {
+        ["非常に弱い", "弱い", "普通", "良好", "非常に良好"][bars]
+    }
+}
+
+struct WiFiPoint: Identifiable {
+    let id = UUID()
+    let date: Date
+    let rssi: Int
+    let noise: Int
+}
+
+/// Connection type, addresses, DNS, public IP and Wi-Fi radio details.
+@MainActor
+final class NetworkInfoMonitor: ObservableObject {
+    @Published private(set) var isConnected = true
+    @Published private(set) var connectionType = "—"
+    @Published private(set) var isExpensive = false
+    @Published private(set) var isConstrained = false
+    @Published private(set) var primaryInterface: String?
+    @Published private(set) var localIPv4: String?
+    @Published private(set) var localIPv6: String?
+    @Published private(set) var gateway: String?
+    @Published private(set) var dnsServers: [String] = []
+    @Published private(set) var publicIP: String?
+    @Published private(set) var publicIPv6: String?
+    @Published private(set) var macAddress: String?
+    @Published private(set) var mtu: Int?
+    @Published private(set) var wifi: WiFiInfo?
+    @Published private(set) var wifiHistory: [WiFiPoint] = []
+
+    var onGatewayChange: ((String?) -> Void)?
+
+    private let pathMonitor = NWPathMonitor()
+    private var timer: Timer?
+    private var wifiTimer: Timer?
+
+    func start() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in self?.apply(path) }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
+        refresh()
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        wifiTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshWiFi() }
+        }
+    }
+
+    private func apply(_ path: NWPath) {
+        isConnected = path.status == .satisfied
+        isExpensive = path.isExpensive
+        isConstrained = path.isConstrained
+        if path.usesInterfaceType(.wiredEthernet) { connectionType = "有線 (Ethernet)" }
+        else if path.usesInterfaceType(.wifi) { connectionType = "Wi-Fi" }
+        else if path.usesInterfaceType(.cellular) { connectionType = "モバイル" }
+        else if path.status == .satisfied { connectionType = "その他" }
+        else { connectionType = "未接続" }
+        refresh()
+    }
+
+    func refresh() {
+        Task {
+            let route = await Shell.run("/sbin/route", ["-n", "get", "default"], timeout: 3) ?? ""
+            let gw = Self.field("gateway", in: route)
+            let iface = Self.field("interface", in: route)
+            primaryInterface = iface
+            if gw != gateway { gateway = gw; onGatewayChange?(gw) }
+            if let iface {
+                let addrs = Self.addresses(for: iface)
+                localIPv4 = addrs.v4
+                localIPv6 = addrs.v6
+                macAddress = addrs.mac
+                mtu = addrs.mtu
+            }
+            dnsServers = Self.dnsServers()
+            refreshWiFi()
+            publicIP = await Self.fetchPublicIP("https://api.ipify.org")
+            publicIPv6 = await Self.fetchPublicIP("https://api6.ipify.org")
+            if publicIPv6 == publicIP { publicIPv6 = nil }
+        }
+    }
+
+    private func refreshWiFi() {
+        guard let interface = CWWiFiClient.shared().interface(), interface.powerOn(),
+              interface.rssiValue() != 0 else {
+            if wifi != nil { wifi = nil }
+            return
+        }
+        let ch = interface.wlanChannel()
+        let info = WiFiInfo(
+            ssid: interface.ssid(),
+            rssi: interface.rssiValue(),
+            noise: interface.noiseMeasurement(),
+            txRate: interface.transmitRate(),
+            channel: ch?.channelNumber,
+            band: ch.map { Self.bandName($0.channelBand) },
+            channelWidth: ch.map { Self.widthName($0.channelWidth) },
+            phyMode: Self.phyName(interface.activePHYMode()),
+            security: Self.securityName(interface.security()))
+        wifi = info
+        wifiHistory.append(WiFiPoint(date: .now, rssi: info.rssi, noise: info.noise))
+        if wifiHistory.count > 90 { wifiHistory.removeFirst(wifiHistory.count - 90) }
+    }
+
+    // MARK: - Helpers
+
+    nonisolated private static func field(_ key: String, in text: String) -> String? {
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0] == key { return parts[1] }
+        }
+        return nil
+    }
+
+    nonisolated private static func addresses(for iface: String) -> (v4: String?, v6: String?, mac: String?, mtu: Int?) {
+        var v4: String?, v6: String?, mac: String?, mtu: Int?
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (nil, nil, nil, nil) }
+        defer { freeifaddrs(ifaddr) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = ptr.pointee
+            guard String(cString: ifa.ifa_name) == iface, let addr = ifa.ifa_addr else { continue }
+            let family = Int32(addr.pointee.sa_family)
+            if family == AF_INET || family == AF_INET6 {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let len = socklen_t(family == AF_INET ? MemoryLayout<sockaddr_in>.size : MemoryLayout<sockaddr_in6>.size)
+                if getnameinfo(addr, len, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    let s = String(cString: host)
+                    if family == AF_INET { v4 = v4 ?? s }
+                    else if !s.hasPrefix("fe80") { v6 = v6 ?? s }
+                }
+            } else if family == AF_LINK {
+                addr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { dl in
+                    let d = dl.pointee
+                    guard d.sdl_alen == 6 else { return }
+                    var data = d.sdl_data
+                    let bytes = withUnsafeBytes(of: &data) { Array($0[Int(d.sdl_nlen)..<Int(d.sdl_nlen) + 6]) }
+                    mac = bytes.map { String(format: "%02x", $0) }.joined(separator: ":")
+                }
+                if let data = ifa.ifa_data {
+                    mtu = Int(data.assumingMemoryBound(to: if_data.self).pointee.ifi_mtu)
+                }
+            }
+        }
+        return (v4, v6, mac, mtu)
+    }
+
+    nonisolated private static func dnsServers() -> [String] {
+        guard let store = SCDynamicStoreCreate(nil, "net4nalyzer" as CFString, nil, nil),
+              let dict = SCDynamicStoreCopyValue(store, "State:/Network/Global/DNS" as CFString) as? [String: Any],
+              let servers = dict["ServerAddresses"] as? [String] else { return [] }
+        return servers
+    }
+
+    nonisolated private static func fetchPublicIP(_ url: String) async -> String? {
+        var request = URLRequest(url: URL(string: url)!)
+        request.timeoutInterval = 5
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated private static func bandName(_ band: CWChannelBand) -> String {
+        switch band {
+        case .band2GHz: "2.4 GHz"
+        case .band5GHz: "5 GHz"
+        case .band6GHz: "6 GHz"
+        default: "不明"
+        }
+    }
+
+    nonisolated private static func widthName(_ width: CWChannelWidth) -> String {
+        switch width {
+        case .width20MHz: "20 MHz"
+        case .width40MHz: "40 MHz"
+        case .width80MHz: "80 MHz"
+        case .width160MHz: "160 MHz"
+        default: "—"
+        }
+    }
+
+    nonisolated private static func phyName(_ mode: CWPHYMode) -> String {
+        switch mode {
+        case .mode11a: "802.11a"
+        case .mode11b: "802.11b"
+        case .mode11g: "802.11g"
+        case .mode11n: "Wi-Fi 4 (802.11n)"
+        case .mode11ac: "Wi-Fi 5 (802.11ac)"
+        case .mode11ax: "Wi-Fi 6 (802.11ax)"
+        default: "その他"
+        }
+    }
+
+    nonisolated private static func securityName(_ security: CWSecurity) -> String {
+        switch security {
+        case .none: "なし"
+        case .WEP: "WEP"
+        case .wpaPersonal, .wpaPersonalMixed: "WPA"
+        case .wpa2Personal: "WPA2 パーソナル"
+        case .wpa3Personal: "WPA3 パーソナル"
+        case .wpa3Transition: "WPA2/WPA3"
+        case .wpaEnterprise, .wpaEnterpriseMixed, .wpa2Enterprise: "WPA2 エンタープライズ"
+        case .wpa3Enterprise: "WPA3 エンタープライズ"
+        case .OWE, .oweTransition: "OWE"
+        default: "不明"
+        }
+    }
+}

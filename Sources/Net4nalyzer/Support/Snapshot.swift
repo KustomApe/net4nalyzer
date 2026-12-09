@@ -1,0 +1,28 @@
+import AppKit
+import SwiftUI
+
+extension Notification.Name {
+    static let selectSection = Notification.Name("Net4nalyzer.selectSection")
+}
+
+/// Debug aid: with NET4NALYZER_SNAPSHOT=<dir>, renders every section of the main window to PNG and quits.
+enum SnapshotRunner {
+    @MainActor
+    static func runIfRequested() {
+        guard let dir = ProcessInfo.processInfo.environment["NET4NALYZER_SNAPSHOT"] else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(10))
+            for section in Section.allCases {
+                NotificationCenter.default.post(name: .selectSection, object: section.rawValue)
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true || $0.title == section.title }),
+                      let view = window.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(section.rawValue).png"))
+            }
+            NSApp.terminate(nil)
+        }
+    }
+}
