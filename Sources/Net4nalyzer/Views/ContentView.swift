@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Section: String, CaseIterable, Identifiable {
-    case dashboard, bandwidth, speedTest, latency, wifi, apps, info
+    case dashboard, bandwidth, speedTest, latency, wifi, apps, devices, info
     var id: String { rawValue }
 
     var title: String {
@@ -12,6 +12,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .latency: "遅延 (Ping)"
         case .wifi: "Wi-Fi"
         case .apps: "アプリ別通信"
+        case .devices: "LAN 内のデバイス"
         case .info: "ネットワーク情報"
         }
     }
@@ -24,6 +25,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .latency: "timer"
         case .wifi: "wifi"
         case .apps: "app.connected.to.app.below.fill"
+        case .devices: "laptopcomputer.and.iphone"
         case .info: "network"
         }
     }
@@ -58,6 +60,7 @@ struct ContentView: View {
                     case .latency: LatencyView()
                     case .wifi: WiFiView()
                     case .apps: AppsView()
+                    case .devices: DevicesView()
                     case .info: InfoView()
                     }
                 }
