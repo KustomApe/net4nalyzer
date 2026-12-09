@@ -7,6 +7,7 @@ final class AppModel: ObservableObject {
     let info = NetworkInfoMonitor()
     let processes = ProcessTrafficMonitor()
     let speedTest = SpeedTestRunner()
+    let devices = DeviceScanner()
 
     init() {
         info.onGatewayChange = { [weak latency] gw in latency?.setGateway(gw) }
@@ -14,7 +15,13 @@ final class AppModel: ObservableObject {
         latency.start()
         info.start()
         processes.start()
+        devices.onAutoTick = { [weak self] in self?.scanDevices() }
         SnapshotRunner.runIfRequested()
+    }
+
+    func scanDevices() {
+        devices.scan(localIP: info.localIPv4, netmask: info.netmask, gateway: info.gateway,
+                     interface: info.primaryInterface, ownMAC: info.macAddress?.contains(":") == true ? info.macAddress : nil)
     }
 }
 
@@ -44,6 +51,7 @@ struct Net4nalyzerApp: App {
                 .environmentObject(model.info)
                 .environmentObject(model.processes)
                 .environmentObject(model.speedTest)
+                .environmentObject(model.devices)
                 .frame(minWidth: 900, minHeight: 620)
         }
         .defaultSize(width: 1100, height: 760)

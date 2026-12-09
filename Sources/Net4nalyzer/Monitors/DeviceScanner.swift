@@ -1,0 +1,310 @@
+import Foundation
+
+struct LANDevice: Identifiable, Codable, Equatable {
+    var id: String { ip }
+    let ip: String
+    var mac: String?
+    var vendor: String?
+    var hostName: String?
+    var bonjourName: String?
+    var model: String?
+    var services: [String] = []
+    var rtt: Double?
+    var isOnline = false
+    var isGateway = false
+    var isThisDevice = false
+    var firstSeen: Date
+    var lastSeen: Date
+    /// User-given name.
+    var nickname: String?
+
+    var displayName: String {
+        nickname ?? bonjourName ?? hostName ?? (isGateway ? "ルーター" : isThisDevice ? "この Mac" : vendor ?? "不明なデバイス")
+    }
+
+    var ipSortKey: UInt32 {
+        ip.split(separator: ".").compactMap { UInt32($0) }.reduce(0) { $0 << 8 | $1 }
+    }
+
+    enum Kind: String { case router, mac, desktop, phone, tablet, tv, speaker, printer, nas, homeKit, computer, unknown }
+
+    var kind: Kind {
+        if isGateway { return .router }
+        let m = (model ?? "").lowercased()
+        let s = Set(services)
+        if isThisDevice || m.hasPrefix("macbook") || m.hasPrefix("mac1") || m.hasPrefix("mac") && m.contains(",") { return .mac }
+        if m.hasPrefix("imac") || m.hasPrefix("macmini") || m.hasPrefix("macpro") || m.hasPrefix("macstudio") { return .desktop }
+        if m.hasPrefix("iphone") { return .phone }
+        if m.hasPrefix("ipad") { return .tablet }
+        if m.hasPrefix("appletv") || s.contains("_googlecast._tcp") || s.contains("_amzn-wplay._tcp") { return .tv }
+        if m.hasPrefix("audioaccessory") || s.contains("_sonos._tcp") || s.contains("_spotify-connect._tcp") { return .speaker }
+        if s.contains(where: { ["_ipp._tcp", "_ipps._tcp", "_printer._tcp", "_pdl-datastream._tcp", "_uscan._tcp", "_scanner._tcp"].contains($0) }) { return .printer }
+        if s.contains("_smb._tcp") || s.contains("_afpovertcp._tcp") || s.contains("_nfs._tcp") { return .nas }
+        if s.contains("_hap._tcp") || s.contains("_homekit._tcp") || s.contains("_matter._tcp") { return .homeKit }
+        if s.contains("_airplay._tcp") || s.contains("_raop._tcp") { return .speaker }
+        if s.contains("_companion-link._tcp") { return .phone }
+        if s.contains("_ssh._tcp") || s.contains("_rfb._tcp") || s.contains("_workstation._tcp") { return .computer }
+        return .unknown
+    }
+
+    var kindLabel: String {
+        switch kind {
+        case .router: "ルーター"
+        case .mac: "Mac"
+        case .desktop: "デスクトップ"
+        case .phone: "スマートフォン"
+        case .tablet: "タブレット"
+        case .tv: "テレビ / ストリーミング"
+        case .speaker: "スピーカー / AirPlay"
+        case .printer: "プリンター / スキャナー"
+        case .nas: "ファイル共有 / NAS"
+        case .homeKit: "スマートホーム"
+        case .computer: "コンピューター"
+        case .unknown: "不明"
+        }
+    }
+
+    var symbol: String {
+        switch kind {
+        case .router: "wifi.router"
+        case .mac: "laptopcomputer"
+        case .desktop: "desktopcomputer"
+        case .phone: "iphone"
+        case .tablet: "ipad"
+        case .tv: "appletv"
+        case .speaker: "hifispeaker"
+        case .printer: "printer"
+        case .nas: "externaldrive.connected.to.line.below"
+        case .homeKit: "homekit"
+        case .computer: "pc"
+        case .unknown: "questionmark.square.dashed"
+        }
+    }
+}
+
+/// Finds devices on the local IPv4 subnet: ICMP sweep, ARP cache, Bonjour and reverse DNS.
+@MainActor
+final class DeviceScanner: ObservableObject {
+    enum Phase: Equatable { case idle, pinging(done: Int, total: Int), bonjour, resolving }
+
+    @Published private(set) var devices: [LANDevice] = []
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var lastScan: Date?
+    @Published private(set) var subnetDescription: String?
+    @Published private(set) var note: String?
+    @Published var autoRescan = false { didSet { scheduleAuto() } }
+
+    private var autoTimer: Timer?
+    private let storeURL: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Net4nalyzer", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("devices.json")
+    }()
+
+    var isScanning: Bool { phase != .idle }
+    var onlineCount: Int { devices.filter(\.isOnline).count }
+
+    init() {
+        if let data = try? Data(contentsOf: storeURL),
+           var saved = try? JSONDecoder().decode([LANDevice].self, from: data) {
+            for i in saved.indices { saved[i].isOnline = false; saved[i].rtt = nil }
+            devices = saved.sorted { $0.ipSortKey < $1.ipSortKey }
+        }
+    }
+
+    /// Devices seen for the first time during the latest scan (only meaningful after the first scan ever).
+    func isNew(_ d: LANDevice) -> Bool {
+        guard let lastScan, devices.contains(where: { $0.firstSeen < lastScan.addingTimeInterval(-120) }) else { return false }
+        return d.firstSeen >= lastScan.addingTimeInterval(-120)
+    }
+
+    func rename(_ device: LANDevice, to name: String) {
+        guard let i = devices.firstIndex(where: { $0.ip == device.ip }) else { return }
+        devices[i].nickname = name.isEmpty ? nil : name
+        save()
+    }
+
+    func forget(_ device: LANDevice) {
+        devices.removeAll { $0.ip == device.ip }
+        save()
+    }
+
+    func forgetOffline() {
+        devices.removeAll { !$0.isOnline }
+        save()
+    }
+
+    func scan(localIP: String?, netmask: String?, gateway: String?, interface: String?, ownMAC: String?) {
+        guard !isScanning else { return }
+        guard let localIP, let hosts = Self.hosts(ip: localIP, mask: netmask ?? "255.255.255.0") else {
+            note = "IPv4 のローカルネットワークに接続していません。"
+            return
+        }
+        note = hosts.count >= 1022 ? "サブネットが大きいため、自分の周辺 1022 アドレスのみスキャンしています。" : nil
+        subnetDescription = "\(localIP) / \(netmask ?? "?") · \(interface ?? "") · \(hosts.count) アドレス"
+
+        Task {
+            // The vendor registry downloads/loads in parallel with the sweep.
+            let ouiTask = Task.detached { await OUI.prepare() }
+
+            // 1. ICMP sweep, a batch at a time.
+            var alive: [String: Double] = [:]
+            let batch = 48
+            for start in stride(from: 0, to: hosts.count, by: batch) {
+                phase = .pinging(done: start, total: hosts.count)
+                let slice = hosts[start..<min(start + batch, hosts.count)]
+                let found = await withTaskGroup(of: (String, Double?).self) { group in
+                    for ip in slice { group.addTask { (ip, await Self.ping(ip)) } }
+                    var out: [(String, Double?)] = []
+                    for await r in group { out.append(r) }
+                    return out
+                }
+                for (ip, rtt) in found { if let rtt { alive[ip] = rtt } }
+            }
+
+            // 2. ARP cache (MAC addresses; also hosts that ignore ping).
+            let arp = await Self.arpTable(interface: interface)
+
+            // 3. Bonjour names and services.
+            phase = .bonjour
+            let bonjour = await BonjourDiscovery().discover(seconds: 6)
+
+            // 4. Merge and reverse DNS.
+            phase = .resolving
+            await ouiTask.value
+            let now = Date()
+            var ips = Set(alive.keys).union(arp.keys).union(bonjour.keys.filter { hosts.contains($0) })
+            ips.insert(localIP)
+            let names = await Self.reverseLookup(Array(ips))
+
+            var byIP = Dictionary(uniqueKeysWithValues: devices.map { ($0.ip, $0) })
+            for key in byIP.keys { byIP[key]?.isOnline = false; byIP[key]?.rtt = nil }
+            for ip in ips {
+                var d = byIP[ip] ?? LANDevice(ip: ip, firstSeen: now, lastSeen: now)
+                d.isOnline = true
+                d.lastSeen = now
+                d.rtt = alive[ip]
+                d.isGateway = ip == gateway
+                d.isThisDevice = ip == localIP
+                if let mac = d.isThisDevice ? ownMAC : arp[ip], mac != "02:00:00:00:00:00" { d.mac = mac; d.vendor = OUI.vendor(for: mac) }
+                if let name = names[ip] { d.hostName = name }
+                if let b = bonjour[ip] {
+                    d.bonjourName = b.name ?? d.bonjourName
+                    if d.bonjourName == nil, d.hostName == nil { d.bonjourName = b.fallbackName }
+                    d.model = b.model ?? d.model
+                    d.services = Array(Set(d.services).union(b.serviceTypes)).sorted()
+                    if d.hostName == nil { d.hostName = b.hostName }
+                }
+                if d.isThisDevice, d.bonjourName == nil { d.bonjourName = Host.current().localizedName }
+                byIP[ip] = d
+            }
+            devices = byIP.values.sorted { $0.ipSortKey < $1.ipSortKey }
+            lastScan = now
+            phase = .idle
+            save()
+        }
+    }
+
+    private func scheduleAuto() {
+        autoTimer?.invalidate()
+        autoTimer = nil
+        guard autoRescan else { return }
+        autoTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onAutoTick?() }
+        }
+    }
+
+    /// Set by the owner, so automatic rescans use current network info.
+    var onAutoTick: (() -> Void)?
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(devices) { try? data.write(to: storeURL) }
+    }
+
+    // MARK: - Helpers
+
+    /// Host addresses of the subnet, excluding network and broadcast. Large subnets are clipped around our own address.
+    nonisolated static func hosts(ip: String, mask: String) -> [String]? {
+        func parse(_ s: String) -> UInt32? {
+            let p = s.split(separator: ".").compactMap { UInt32($0) }
+            return p.count == 4 ? p.reduce(0) { $0 << 8 | $1 } : nil
+        }
+        guard let a = parse(ip), let m = parse(mask), m != 0 else { return nil }
+        let network = a & m
+        let broadcast = network | ~m
+        guard broadcast > network + 1 else { return nil }
+        var lo = network + 1, hi = broadcast - 1
+        if hi - lo > 1021 { lo = max(lo, a &- 511); hi = min(hi, lo + 1021) }
+        return (lo...hi).map { "\($0 >> 24).\($0 >> 16 & 255).\($0 >> 8 & 255).\($0 & 255)" }
+    }
+
+    nonisolated static func ping(_ ip: String) async -> Double? {
+        guard let out = await Shell.run("/sbin/ping", ["-n", "-c", "1", "-t", "1", ip], timeout: 3),
+              let r = out.range(of: #"time=([0-9.]+)"#, options: .regularExpression) else { return nil }
+        return Double(out[r].dropFirst(5))
+    }
+
+    /// `arp -an` lines: "? (192.168.1.1) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]"
+    nonisolated static func arpTable(interface: String?) async -> [String: String] {
+        guard let out = await Shell.run("/usr/sbin/arp", ["-an"], timeout: 5) else { return [:] }
+        var table: [String: String] = [:]
+        for line in out.split(separator: "\n") {
+            let parts = line.split(separator: " ")
+            guard parts.count >= 6, parts[2] == "at",
+                  let open = parts[1].firstIndex(of: "("), let close = parts[1].firstIndex(of: ")") else { continue }
+            let ip = String(parts[1][parts[1].index(after: open)..<close])
+            let mac = String(parts[3])
+            if let interface, parts[5] != interface { continue }
+            guard mac.contains(":"), mac != "ff:ff:ff:ff:ff:ff", !ip.hasPrefix("224."), !ip.hasPrefix("169.254.") else { continue }
+            // arp prints "a:b:c" without zero padding.
+            let padded = mac.split(separator: ":").map { $0.count == 1 ? "0" + $0 : String($0) }.joined(separator: ":")
+            if padded == "02:00:00:00:00:00" { continue } // masked by the OS
+            table[ip] = padded
+        }
+        return table
+    }
+
+    nonisolated static func reverseLookup(_ ips: [String]) async -> [String: String] {
+        await withTaskGroup(of: (String, String?).self) { group in
+            for ip in ips {
+                group.addTask {
+                    // Race the blocking lookup against a 2 s timeout.
+                    await withTaskGroup(of: String?.self) { inner in
+                        inner.addTask { await reverseName(ip) }
+                        inner.addTask { try? await Task.sleep(for: .seconds(2)); return nil }
+                        let first = await inner.next() ?? nil
+                        inner.cancelAll()
+                        return (ip, first)
+                    }
+                }
+            }
+            var out: [String: String] = [:]
+            for await (ip, name) in group { if let name { out[ip] = name } }
+            return out
+        }
+    }
+
+    nonisolated private static func reverseName(_ ip: String) async -> String? {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                var sin = sockaddr_in()
+                sin.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                sin.sin_family = sa_family_t(AF_INET)
+                inet_pton(AF_INET, ip, &sin.sin_addr)
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let rc = withUnsafePointer(to: &sin) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        getnameinfo($0, socklen_t(MemoryLayout<sockaddr_in>.size), &host, socklen_t(host.count), nil, 0, NI_NAMEREQD)
+                    }
+                }
+                guard rc == 0 else { cont.resume(returning: nil); return }
+                var name = String(cString: host)
+                for suffix in [".local", ".lan", ".home", ".localdomain"] where name.hasSuffix(suffix) {
+                    name.removeLast(suffix.count)
+                }
+                cont.resume(returning: name == ip ? nil : name)
+            }
+        }
+    }
+}

@@ -14,6 +14,36 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>ネットワーク内のデバイスを探索・一覧表示するために使用します。</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_device-info._tcp</string>
+        <string>_companion-link._tcp</string>
+        <string>_airplay._tcp</string>
+        <string>_raop._tcp</string>
+        <string>_googlecast._tcp</string>
+        <string>_amzn-wplay._tcp</string>
+        <string>_spotify-connect._tcp</string>
+        <string>_sonos._tcp</string>
+        <string>_ipp._tcp</string>
+        <string>_ipps._tcp</string>
+        <string>_printer._tcp</string>
+        <string>_pdl-datastream._tcp</string>
+        <string>_uscan._tcp</string>
+        <string>_scanner._tcp</string>
+        <string>_smb._tcp</string>
+        <string>_afpovertcp._tcp</string>
+        <string>_nfs._tcp</string>
+        <string>_ssh._tcp</string>
+        <string>_sftp-ssh._tcp</string>
+        <string>_rfb._tcp</string>
+        <string>_hap._tcp</string>
+        <string>_homekit._tcp</string>
+        <string>_matter._tcp</string>
+        <string>_http._tcp</string>
+        <string>_workstation._tcp</string>
+        <string>_nvstream._tcp</string>
+    </array>
     <key>NSLocationWhenInUseUsageDescription</key><string>接続中の Wi-Fi ネットワーク名 (SSID) を表示するために使用します。</string>
 </dict>
 </plist>

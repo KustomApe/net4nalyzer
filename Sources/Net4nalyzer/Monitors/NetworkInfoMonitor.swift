@@ -48,6 +48,7 @@ final class NetworkInfoMonitor: ObservableObject {
     @Published private(set) var isConstrained = false
     @Published private(set) var primaryInterface: String?
     @Published private(set) var localIPv4: String?
+    @Published private(set) var netmask: String?
     @Published private(set) var localIPv6: String?
     @Published private(set) var gateway: String?
     @Published private(set) var dnsServers: [String] = []
@@ -100,8 +101,10 @@ final class NetworkInfoMonitor: ObservableObject {
             if let iface {
                 let addrs = Self.addresses(for: iface)
                 localIPv4 = addrs.v4
+                netmask = addrs.mask
                 localIPv6 = addrs.v6
-                macAddress = addrs.mac
+                // macOS hides the real address from apps as 02:00:00:00:00:00.
+                macAddress = addrs.mac == "02:00:00:00:00:00" ? "非公開（macOS により保護）" : addrs.mac
                 mtu = addrs.mtu
             }
             dnsServers = Self.dnsServers()
@@ -144,10 +147,10 @@ final class NetworkInfoMonitor: ObservableObject {
         return nil
     }
 
-    nonisolated private static func addresses(for iface: String) -> (v4: String?, v6: String?, mac: String?, mtu: Int?) {
-        var v4: String?, v6: String?, mac: String?, mtu: Int?
+    nonisolated private static func addresses(for iface: String) -> (v4: String?, mask: String?, v6: String?, mac: String?, mtu: Int?) {
+        var v4: String?, mask: String?, v6: String?, mac: String?, mtu: Int?
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (nil, nil, nil, nil) }
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (nil, nil, nil, nil, nil) }
         defer { freeifaddrs(ifaddr) }
         for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let ifa = ptr.pointee
@@ -158,7 +161,13 @@ final class NetworkInfoMonitor: ObservableObject {
                 let len = socklen_t(family == AF_INET ? MemoryLayout<sockaddr_in>.size : MemoryLayout<sockaddr_in6>.size)
                 if getnameinfo(addr, len, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                     let s = String(cString: host)
-                    if family == AF_INET { v4 = v4 ?? s }
+                    if family == AF_INET, v4 == nil {
+                        v4 = s
+                        if let m = ifa.ifa_netmask,
+                           getnameinfo(m, len, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                            mask = String(cString: host)
+                        }
+                    }
                     else if !s.hasPrefix("fe80") { v6 = v6 ?? s }
                 }
             } else if family == AF_LINK {
@@ -174,7 +183,7 @@ final class NetworkInfoMonitor: ObservableObject {
                 }
             }
         }
-        return (v4, v6, mac, mtu)
+        return (v4, mask, v6, mac, mtu)
     }
 
     nonisolated private static func dnsServers() -> [String] {
