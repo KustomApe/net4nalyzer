@@ -5,6 +5,8 @@ struct DevicesView: View {
     @EnvironmentObject private var scanner: DeviceScanner
     @State private var search = ""
     @State private var showOffline = true
+    /// nil = all networks.
+    @State private var networkFilter: String?
     @State private var selection: LANDevice.ID?
     @State private var renaming: LANDevice?
     @State private var newName = ""
@@ -12,6 +14,7 @@ struct DevicesView: View {
     private var filtered: [LANDevice] {
         scanner.devices.filter { d in
             (showOffline || d.isOnline) &&
+            (networkFilter == nil || d.interface == networkFilter) &&
             (search.isEmpty || [d.displayName, d.ip, d.mac ?? "", d.vendor ?? "", d.hostName ?? "", d.model ?? "", d.kindLabel]
                 .contains { $0.localizedCaseInsensitiveContains(search) })
         }
@@ -48,6 +51,17 @@ struct DevicesView: View {
                     Toggle("オフラインも表示", isOn: $showOffline).toggleStyle(.checkbox)
                     TextField("検索", text: $search).textFieldStyle(.roundedBorder).frame(width: 160)
                 }
+                if networkChoices.count > 1 {
+                    Picker("ネットワーク", selection: $networkFilter) {
+                        Text("すべて (\(scanner.devices.filter(\.isOnline).count))").tag(String?.none)
+                        ForEach(networkChoices, id: \.interface) { n in
+                            Text("\(n.label) \(n.cidr) (\(scanner.devices.filter { $0.isOnline && $0.interface == n.interface }.count))")
+                                .tag(String?.some(n.interface))
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
                 if let note = scanner.note {
                     Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                 }
@@ -64,7 +78,7 @@ struct DevicesView: View {
                                     if d.isThisDevice { badge("この Mac", .blue) }
                                     if scanner.isNew(d) { badge("新規", .orange) }
                                 }
-                                Text([d.model ?? d.kindLabel, d.hostName.flatMap { $0 == d.displayName ? nil : $0 }].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                                Text([d.model ?? d.kindLabel, d.hostName.flatMap { $0 == d.displayName ? nil : $0 }, networkChoices.count > 1 ? d.networkLabel : nil].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .opacity(d.isOnline ? 1 : 0.5)
@@ -159,6 +173,7 @@ struct DevicesView: View {
                 }
                 VStack(spacing: 6) {
                     InfoRow(label: "IP アドレス", value: d.ip)
+                    InfoRow(label: "ネットワーク", value: d.networkLabel)
                     InfoRow(label: "MAC アドレス", value: d.mac)
                     InfoRow(label: "メーカー", value: d.vendor)
                     InfoRow(label: "初回検出", value: d.firstSeen.formatted(date: .abbreviated, time: .shortened))
@@ -170,6 +185,8 @@ struct DevicesView: View {
             }
         }
     }
+
+    private var networkChoices: [LocalNetwork] { scanner.scannedNetworks }
 
     private var kindSummary: String {
         let kinds = Dictionary(grouping: scanner.devices.filter(\.isOnline), by: \.kind)

@@ -17,6 +17,9 @@ struct LANDevice: Identifiable, Codable, Equatable {
     var lastSeen: Date
     /// User-given name.
     var nickname: String?
+    /// Interface the device was seen on (en0, en1…) and a readable label ("Wi-Fi", "有線").
+    var interface: String?
+    var networkLabel: String?
 
     var displayName: String {
         nickname ?? bonjourName ?? hostName ?? (isGateway ? "ルーター" : isThisDevice ? "この Mac" : vendor ?? "不明なデバイス")
@@ -82,7 +85,26 @@ struct LANDevice: Identifiable, Codable, Equatable {
     }
 }
 
-/// Finds devices on the local IPv4 subnet: ICMP sweep, ARP cache, Bonjour and reverse DNS.
+/// One IPv4 network this Mac is attached to.
+struct LocalNetwork: Hashable {
+    let interface: String
+    let ip: String
+    let netmask: String
+    let gateway: String?
+    let isWiFi: Bool
+
+    var label: String { "\(isWiFi ? "Wi-Fi" : "有線") (\(interface))" }
+
+    var cidr: String {
+        let bits = netmask.split(separator: ".").compactMap { UInt8($0) }.map { $0.nonzeroBitCount }.reduce(0, +)
+        let parts = ip.split(separator: ".").compactMap { UInt8($0) }
+        let maskParts = netmask.split(separator: ".").compactMap { UInt8($0) }
+        guard parts.count == 4, maskParts.count == 4 else { return ip }
+        return zip(parts, maskParts).map { String($0 & $1) }.joined(separator: ".") + "/\(bits)"
+    }
+}
+
+/// Finds devices on the local IPv4 subnets: ICMP sweep, ARP cache, Bonjour and reverse DNS.
 @MainActor
 final class DeviceScanner: ObservableObject {
     enum Phase: Equatable { case idle, pinging(done: Int, total: Int), bonjour, resolving }
@@ -91,6 +113,7 @@ final class DeviceScanner: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var lastScan: Date?
     @Published private(set) var subnetDescription: String?
+    @Published private(set) var scannedNetworks: [LocalNetwork] = []
     @Published private(set) var note: String?
     @Published var autoRescan = false { didSet { scheduleAuto() } }
 
@@ -135,14 +158,22 @@ final class DeviceScanner: ObservableObject {
         save()
     }
 
-    func scan(localIP: String?, netmask: String?, gateway: String?, interface: String?, ownMAC: String?) {
+    func scan(networks: [LocalNetwork]) {
         guard !isScanning else { return }
-        guard let localIP, let hosts = Self.hosts(ip: localIP, mask: netmask ?? "255.255.255.0") else {
+        // Hosts per network; a device belongs to the first network whose range contains it.
+        let plans: [(net: LocalNetwork, hosts: [String])] = networks.compactMap { n in
+            Self.hosts(ip: n.ip, mask: n.netmask).map { (n, $0) }
+        }
+        guard !plans.isEmpty else {
             note = "IPv4 のローカルネットワークに接続していません。"
             return
         }
-        note = hosts.count >= 1022 ? "サブネットが大きいため、自分の周辺 1022 アドレスのみスキャンしています。" : nil
-        subnetDescription = "\(localIP) / \(netmask ?? "?") · \(interface ?? "") · \(hosts.count) アドレス"
+        scannedNetworks = plans.map(\.net)
+        note = plans.contains { $0.hosts.count >= 1022 } ? "サブネットが大きいため、自分の周辺 1022 アドレスのみスキャンしています。" : nil
+        subnetDescription = plans.map { "\($0.net.label) \($0.net.cidr)" }.joined(separator: " · ")
+        var networkOf: [String: LocalNetwork] = [:]
+        for plan in plans.reversed() { for ip in plan.hosts { networkOf[ip] = plan.net } }
+        let hosts = plans.flatMap(\.hosts)
 
         Task {
             // The vendor registry downloads/loads in parallel with the sweep.
@@ -164,7 +195,7 @@ final class DeviceScanner: ObservableObject {
             }
 
             // 2. ARP cache (MAC addresses; also hosts that ignore ping).
-            let arp = await Self.arpTable(interface: interface)
+            let arp = await Self.arpTable(interface: nil).filter { networkOf[$0.key] != nil }
 
             // 3. Bonjour names and services.
             phase = .bonjour
@@ -174,9 +205,11 @@ final class DeviceScanner: ObservableObject {
             phase = .resolving
             await ouiTask.value
             let now = Date()
-            var ips = Set(alive.keys).union(arp.keys).union(bonjour.keys.filter { hosts.contains($0) })
-            ips.insert(localIP)
+            var ips = Set(alive.keys).union(arp.keys).union(bonjour.keys.filter { networkOf[$0] != nil })
+            ips.formUnion(plans.map(\.net.ip))
             let names = await Self.reverseLookup(Array(ips))
+            let gateways = Set(plans.compactMap(\.net.gateway))
+            let ownIPs = Set(plans.map(\.net.ip))
 
             var byIP = Dictionary(uniqueKeysWithValues: devices.map { ($0.ip, $0) })
             for key in byIP.keys { byIP[key]?.isOnline = false; byIP[key]?.rtt = nil }
@@ -185,9 +218,11 @@ final class DeviceScanner: ObservableObject {
                 d.isOnline = true
                 d.lastSeen = now
                 d.rtt = alive[ip]
-                d.isGateway = ip == gateway
-                d.isThisDevice = ip == localIP
-                if let mac = d.isThisDevice ? ownMAC : arp[ip], mac != "02:00:00:00:00:00" { d.mac = mac; d.vendor = OUI.vendor(for: mac) }
+                d.isGateway = gateways.contains(ip)
+                d.isThisDevice = ownIPs.contains(ip)
+                d.interface = networkOf[ip]?.interface
+                d.networkLabel = networkOf[ip]?.label
+                if let mac = arp[ip], mac != "02:00:00:00:00:00" { d.mac = mac; d.vendor = OUI.vendor(for: mac) }
                 if let name = names[ip] { d.hostName = name }
                 if let b = bonjour[ip] {
                     d.bonjourName = b.name ?? d.bonjourName

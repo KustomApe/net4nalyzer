@@ -49,6 +49,8 @@ final class NetworkInfoMonitor: ObservableObject {
     @Published private(set) var primaryInterface: String?
     @Published private(set) var localIPv4: String?
     @Published private(set) var netmask: String?
+    /// Every IPv4 network this Mac is attached to (e.g. wired and Wi-Fi at once).
+    @Published private(set) var localNetworks: [LocalNetwork] = []
     @Published private(set) var localIPv6: String?
     @Published private(set) var gateway: String?
     @Published private(set) var dnsServers: [String] = []
@@ -108,6 +110,7 @@ final class NetworkInfoMonitor: ObservableObject {
                 mtu = addrs.mtu
             }
             dnsServers = Self.dnsServers()
+            localNetworks = await Self.attachedNetworks(primary: iface)
             refreshWiFi()
             publicIP = await Self.fetchPublicIP("https://api.ipify.org")
             publicIPv6 = await Self.fetchPublicIP("https://api6.ipify.org")
@@ -138,6 +141,42 @@ final class NetworkInfoMonitor: ObservableObject {
     }
 
     // MARK: - Helpers
+
+    /// IPv4 networks on en* interfaces, with each interface's default gateway from the routing table.
+    nonisolated static func attachedNetworks(primary: String?) async -> [LocalNetwork] {
+        var gateways: [String: String] = [:]
+        if let table = await Shell.run("/usr/sbin/netstat", ["-rn", "-f", "inet"], timeout: 3) {
+            for line in table.split(separator: "\n") {
+                let cols = line.split(separator: " ", omittingEmptySubsequences: true)
+                guard cols.count >= 4, cols[0] == "default", cols[1].contains(".") else { continue }
+                let iface = String(cols[3])
+                if gateways[iface] == nil { gateways[iface] = String(cols[1]) }
+            }
+        }
+        let wifiName = CWWiFiClient.shared().interface()?.interfaceName
+        var result: [LocalNetwork] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = ptr.pointee
+            let name = String(cString: ifa.ifa_name)
+            guard name.hasPrefix("en"), let addr = ifa.ifa_addr, let mask = ifa.ifa_netmask,
+                  Int32(addr.pointee.sa_family) == AF_INET,
+                  ifa.ifa_flags & UInt32(IFF_UP) != 0, ifa.ifa_flags & UInt32(IFF_RUNNING) != 0 else { continue }
+            func text(_ sa: UnsafeMutablePointer<sockaddr>) -> String? {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                guard getnameinfo(sa, socklen_t(MemoryLayout<sockaddr_in>.size), &host, socklen_t(host.count),
+                                  nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+                return String(cString: host)
+            }
+            guard let ip = text(addr), !ip.hasPrefix("169.254."), let m = text(mask),
+                  !result.contains(where: { $0.interface == name }) else { continue }
+            result.append(LocalNetwork(interface: name, ip: ip, netmask: m, gateway: gateways[name], isWiFi: name == wifiName))
+        }
+        // Primary (default-route) network first.
+        return result.sorted { ($0.interface == primary ? 0 : 1, $0.interface) < ($1.interface == primary ? 0 : 1, $1.interface) }
+    }
 
     nonisolated private static func field(_ key: String, in text: String) -> String? {
         for line in text.split(separator: "\n") {
