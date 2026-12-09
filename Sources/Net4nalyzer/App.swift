@@ -20,8 +20,11 @@ final class AppModel: ObservableObject {
     }
 
     func scanDevices() {
-        devices.scan(localIP: info.localIPv4, netmask: info.netmask, gateway: info.gateway,
-                     interface: info.primaryInterface, ownMAC: info.macAddress?.contains(":") == true ? info.macAddress : nil)
+        Task {
+            // Read the attached networks fresh, so a scan right after launch or a network change is accurate.
+            let networks = await NetworkInfoMonitor.attachedNetworks(primary: info.primaryInterface)
+            devices.scan(networks: networks)
+        }
     }
 }
 
