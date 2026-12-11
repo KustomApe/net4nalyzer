@@ -196,6 +196,8 @@ final class DeviceScanner: ObservableObject {
     }
     /// ARP spoofing findings from the latest scan (gateway MAC changed, one MAC on several IPs).
     @Published private(set) var spoofWarnings: [String] = []
+    /// Outcome of the last Wake-on-LAN request, shown under the list.
+    @Published var wakeNote: String?
     /// IPs being inspected right now.
     @Published private(set) var inspecting: Set<String> = []
 
@@ -262,6 +264,25 @@ final class DeviceScanner: ObservableObject {
             devices[i].httpTitle = devices[i].httpTitle ?? result.webTitle
             devices[i].tlsName = devices[i].tlsName ?? result.tlsName
             save()
+        }
+    }
+
+    /// Sends a Wake-on-LAN packet to the device's MAC on the subnet it was last seen on.
+    func wake(_ device: LANDevice) {
+        guard let mac = device.mac else { return }
+        let net = scannedNetworks.first { $0.interface == device.interface } ?? scannedNetworks.first
+        var targets = ["255.255.255.255"]
+        if let net, let b = WakeOnLAN.broadcast(ip: net.ip, mask: net.netmask) { targets.insert(b, at: 0) }
+        let ok = WakeOnLAN.send(mac: mac, to: targets)
+        wakeNote = ok
+            ? "\(device.displayName) (\(mac)) に起動パケットを送りました。対応機器なら数十秒で起動します。"
+            : "起動パケットを送れませんでした。"
+        if ok, !device.isOnline {
+            // Look again once it has had time to boot.
+            Task {
+                try? await Task.sleep(for: .seconds(30))
+                if !isScanning { onAutoTick?() }
+            }
         }
     }
 

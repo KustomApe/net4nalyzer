@@ -77,6 +77,13 @@ struct DevicesView: View {
                 ForEach(scanner.spoofWarnings, id: \.self) { w in
                     Label(w + "（ARP スプーフィングの疑い）", systemImage: "xmark.octagon.fill").font(.callout).foregroundStyle(.red)
                 }
+                if let w = scanner.wakeNote {
+                    HStack {
+                        Label(w, systemImage: "power").font(.caption).foregroundStyle(.secondary)
+                        Button { scanner.wakeNote = nil } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                    }
+                }
                 if let note = scanner.note {
                     Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                 }
@@ -133,6 +140,12 @@ struct DevicesView: View {
                         }
                         Button("IP アドレスをコピー") { copy(d.ip) }
                         if let mac = d.mac { Button("MAC アドレスをコピー") { copy(mac) } }
+                        if d.mac != nil, !d.isThisDevice {
+                            Button("Wake on LAN で起動") { scanner.wake(d) }
+                        }
+                        if d.isOnline, !d.isThisDevice {
+                            Button("詳しく調べる") { scanner.inspect(d) }.disabled(scanner.inspecting.contains(d.ip))
+                        }
                         Divider()
                         Button("一覧から削除", role: .destructive) { scanner.forget(d) }
                     }
@@ -242,6 +255,10 @@ struct DevicesView: View {
             .disabled(busy || !d.isOnline || d.isThisDevice)
             .help("よく使われる \(DeviceInspector.catalog.count) 個のポートを確認し、応答したサービスの名前・バージョン、Web サーバーの種類、10 回の ping による応答時間を調べます")
             if busy { ProgressView().controlSize(.small) }
+            if d.mac != nil, !d.isThisDevice {
+                Button { scanner.wake(d) } label: { Label("Wake on LAN", systemImage: "power") }
+                    .help("この機器の MAC アドレス宛てに起動パケット（マジックパケット）を送ります。スリープ中・電源オフの PC や NAS を起こせます（機器側で Wake on LAN を有効にしておく必要があります）")
+            }
             if let i = d.inspection {
                 Text("\(i.date.formatted(date: .abbreviated, time: .shortened)) に調査 · \(i.checkedPortCount) ポート中 \(i.ports.count) 個が開いています")
                     .font(.caption).foregroundStyle(.secondary)
@@ -251,11 +268,9 @@ struct DevicesView: View {
         }
         if let i = d.inspection {
             if let p = i.ping {
-                HStack(spacing: 16) {
-                    InfoRow(label: "応答時間", value: p.received == 0 ? "応答なし" : String(format: "平均 %.1f ms（最小 %.1f / 最大 %.1f）", p.avg, p.min, p.max))
-                    InfoRow(label: "ゆらぎ", value: p.received == 0 ? nil : String(format: "%.1f ms", p.jitter))
-                    InfoRow(label: "パケットロス", value: String(format: "%.0f%%（%d/%d 応答）", p.loss, p.received, p.sent))
-                }
+                InfoRow(label: "応答時間（ping 10 回）", value: p.received == 0 ? "応答なし（ping に答えない機器です）" : String(
+                    format: "平均 %.1f ms（最小 %.1f / 最大 %.1f）· ゆらぎ %.1f ms · パケットロス %.0f%%",
+                    p.avg, p.min, p.max, p.jitter, p.loss))
             }
             if let t = i.webTitle { InfoRow(label: "Web ページ", value: t) }
             if let t = i.tlsName { InfoRow(label: "TLS 証明書", value: t) }
