@@ -9,6 +9,10 @@ struct BonjourInfo {
     var hostName: String?
     var model: String?
     var serviceTypes: Set<String> = []
+    /// AirPlay's "deviceid" / RAOP's "AABBCCDDEEFF@Name": the device's MAC address.
+    var mac: String?
+    /// IPv6 addresses the same service resolved to.
+    var ipv6: Set<String> = []
 }
 
 /// Browses common Bonjour service types for a few seconds and resolves them to IPv4 addresses.
@@ -53,13 +57,19 @@ final class BonjourDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDel
         guard let addresses = sender.addresses else { return }
         let type = sender.type.replacingOccurrences(of: ".local.", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
         var model: String?
+        var mac: String?
+        if type == "_raop._tcp", let at = sender.name.firstIndex(of: "@") {
+            mac = MACAddress.parse(String(sender.name[..<at]))
+        }
         if let txt = sender.txtRecordData() {
             let dict = NetService.dictionary(fromTXTRecord: txt)
+            if mac == nil, let d = dict["deviceid"], let v = String(data: d, encoding: .utf8) { mac = MACAddress.parse(v) }
             // _device-info uses "model", AirPlay uses "model"/"am", Google Cast uses "md" (model) and "fn" (friendly name).
             for key in ["model", "am", "md", "ty", "product"] {
                 if let d = dict[key], let v = String(data: d, encoding: .utf8), !v.isEmpty { model = v; break }
             }
         }
+        let v6 = Set(addresses.compactMap(Self.ipv6))
         for data in addresses {
             guard let ip = Self.ipv4(from: data) else { continue }
             var info = results[ip] ?? BonjourInfo()
@@ -74,6 +84,8 @@ final class BonjourDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDel
             info.hostName = info.hostName ?? sender.hostName?.replacingOccurrences(of: ".local.", with: "")
             if let model, info.model == nil || type == "_device-info._tcp" { info.model = model }
             info.serviceTypes.insert(type)
+            info.mac = info.mac ?? mac
+            info.ipv6.formUnion(v6)
             results[ip] = info
         }
     }
@@ -89,6 +101,18 @@ final class BonjourDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDel
     private static func cleanName(_ name: String) -> String {
         if let at = name.firstIndex(of: "@") { return String(name[name.index(after: at)...]) }
         return name
+    }
+
+    /// Numeric IPv6 address without the "%en0" scope.
+    private static func ipv6(from data: Data) -> String? {
+        data.withUnsafeBytes { raw -> String? in
+            guard raw.count >= MemoryLayout<sockaddr_in6>.size,
+                  Int32(raw.load(as: sockaddr.self).sa_family) == AF_INET6 else { return nil }
+            var sin6 = raw.load(as: sockaddr_in6.self)
+            var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            inet_ntop(AF_INET6, &sin6.sin6_addr, &buf, socklen_t(buf.count))
+            return String(cString: buf)
+        }
     }
 
     private static func ipv4(from data: Data) -> String? {

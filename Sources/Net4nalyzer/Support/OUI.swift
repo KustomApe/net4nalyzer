@@ -4,7 +4,6 @@ import Foundation
 enum OUI {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var table: [String: String] = [:]
-    nonisolated(unsafe) private static var loading = false
 
     private static let cacheURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -25,14 +24,20 @@ enum OUI {
     }
 
     /// Loads the cached registry, downloading it first if missing or older than 90 days.
+    /// Concurrent callers all wait for the same load.
     static func prepare() async {
-        let shouldLoad = lock.withLock {
-            if !table.isEmpty || loading { return false }
-            loading = true
-            return true
+        let task: Task<Void, Never> = lock.withLock {
+            if let loadTask { return loadTask }
+            let t = Task.detached { await load() }
+            loadTask = t
+            return t
         }
-        guard shouldLoad else { return }
+        await task.value
+    }
 
+    nonisolated(unsafe) private static var loadTask: Task<Void, Never>?
+
+    private static func load() async {
         let attrs = try? FileManager.default.attributesOfItem(atPath: cacheURL.path)
         let age = (attrs?[.modificationDate] as? Date).map { Date().timeIntervalSince($0) } ?? .infinity
         if age > 90 * 86400,
@@ -43,14 +48,15 @@ enum OUI {
         let parsed = (try? String(contentsOf: cacheURL, encoding: .utf8)).map(parse) ?? [:]
         lock.withLock {
             table = parsed
-            loading = false
+            // Retry on the next call if nothing could be loaded (e.g. offline on first launch).
+            if parsed.isEmpty { loadTask = nil }
         }
     }
 
     /// CSV rows: Registry,Assignment,Organization Name,Organization Address
     private static func parse(_ csv: String) -> [String: String] {
         var out: [String: String] = [:]
-        for line in csv.split(separator: "\n").dropFirst() {
+        for line in csv.split(whereSeparator: \.isNewline).dropFirst() {
             let cols = line.split(separator: ",", maxSplits: 3, omittingEmptySubsequences: false)
             guard cols.count >= 3 else { continue }
             var org = String(cols[2])

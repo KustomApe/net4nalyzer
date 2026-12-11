@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 enum DeviceCSV {
     static let header = ["名前", "種類", "IP アドレス", "ネットワーク", "MAC アドレス", "メーカー", "モデル",
                          "ホスト名", "OS の推定", "応答 (ms)", "状態", "初回検出", "最終確認",
-                         "公開サービス", "識別の手がかり", "ユーザーが付けた名前"]
+                         "公開サービス", "識別の手がかり", "ユーザーが付けた名前",
+                         "MAC の取得元", "MAC の種類", "IPv6 アドレス"]
 
     static func make(_ devices: [LANDevice]) -> String {
         let date = DateFormatter()
@@ -22,6 +23,9 @@ enum DeviceCSV {
                 d.services.map(DevicesView.serviceLabel).joined(separator: " / "),
                 d.clues.joined(separator: " / "),
                 d.nickname ?? "",
+                d.mac == nil ? "" : (d.macSource ?? .arp).label,
+                d.mac.map(MACAddress.kindLabel) ?? "",
+                (d.ipv6 ?? []).joined(separator: " "),
             ]
             lines.append(row.map(escape).joined(separator: ","))
         }

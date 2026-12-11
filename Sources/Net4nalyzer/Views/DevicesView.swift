@@ -77,6 +77,13 @@ struct DevicesView: View {
                 ForEach(scanner.spoofWarnings, id: \.self) { w in
                     Label(w + "（ARP スプーフィングの疑い）", systemImage: "xmark.octagon.fill").font(.callout).foregroundStyle(.red)
                 }
+                if let w = scanner.wakeNote {
+                    HStack {
+                        Label(w, systemImage: "power").font(.caption).foregroundStyle(.secondary)
+                        Button { scanner.wakeNote = nil } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                    }
+                }
                 if let note = scanner.note {
                     Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                 }
@@ -102,7 +109,11 @@ struct DevicesView: View {
                     }
                     .width(min: 170, ideal: 220)
                     TableColumn("IP アドレス") { Text($0.ip).monospacedDigit() }.width(min: 95, ideal: 105)
-                    TableColumn("MAC アドレス") { Text($0.mac ?? "—").font(.system(.callout, design: .monospaced)) }.width(min: 110, ideal: 130)
+                    TableColumn("MAC アドレス") { d in
+                        Text(d.mac ?? "—").font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(d.mac.map(MACAddress.isRandomized) == true ? .secondary : .primary)
+                            .help(d.mac.map { "\((d.macSource ?? .arp).label) で取得 · \(MACAddress.kindLabel($0))" } ?? "MAC アドレスは取得できませんでした")
+                    }.width(min: 110, ideal: 130)
                     TableColumn("メーカー") { Text($0.vendor ?? "—").lineLimit(1) }.width(min: 70, ideal: 110)
                     TableColumn("応答") { d in
                         Text(d.isOnline ? Format.ms(d.rtt) : "—")
@@ -129,6 +140,12 @@ struct DevicesView: View {
                         }
                         Button("IP アドレスをコピー") { copy(d.ip) }
                         if let mac = d.mac { Button("MAC アドレスをコピー") { copy(mac) } }
+                        if d.mac != nil, !d.isThisDevice {
+                            Button("Wake on LAN で起動") { scanner.wake(d) }
+                        }
+                        if d.isOnline, !d.isThisDevice {
+                            Button("詳しく調べる") { scanner.inspect(d) }.disabled(scanner.inspecting.contains(d.ip))
+                        }
                         Divider()
                         Button("一覧から削除", role: .destructive) { scanner.forget(d) }
                     }
@@ -152,7 +169,7 @@ struct DevicesView: View {
                 detail(d)
             }
 
-            Text("初回スキャン時に「ローカルネットワーク」へのアクセス許可を求められます。許可しないと他の機器が見つかりません。iPhone などは「プライベート Wi-Fi アドレス」によりメーカー名が分からない場合があります。")
+            Text("初回スキャン時に「ローカルネットワーク」へのアクセス許可を求められます。許可しないと他の機器が見つかりません。macOS が ARP を隠している場合、MAC アドレスは NetBIOS・AirPlay・IPv6 アドレス (EUI-64)・UPnP から分かる範囲で補います。iPhone などは「プライベート Wi-Fi アドレス」（ランダムな MAC）のためメーカー名が分かりません。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear {
@@ -204,8 +221,10 @@ struct DevicesView: View {
                 VStack(spacing: 6) {
                     InfoRow(label: "IP アドレス", value: d.ip)
                     InfoRow(label: "ネットワーク", value: d.networkLabel)
-                    InfoRow(label: "MAC アドレス", value: d.mac)
+                    InfoRow(label: "MAC アドレス", value: d.mac.map { "\($0)（\((d.macSource ?? .arp).label)）" })
+                    InfoRow(label: "MAC の種類", value: d.mac.map(MACAddress.kindLabel))
                     InfoRow(label: "メーカー", value: d.vendor)
+                    if let v6 = d.ipv6, !v6.isEmpty { InfoRow(label: "IPv6 アドレス", value: v6.joined(separator: "\n")) }
                     InfoRow(label: "初回検出", value: d.firstSeen.formatted(date: .abbreviated, time: .shortened))
                     InfoRow(label: "信頼", value: d.isThisDevice ? "この Mac" : d.isTrusted ? "信頼済み" : "未確認")
                 }
@@ -219,6 +238,66 @@ struct DevicesView: View {
             if !d.services.isEmpty {
                 Text("公開サービス: " + d.services.map(Self.serviceLabel).joined(separator: "、"))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            inspection(d)
+        }
+    }
+
+    @ViewBuilder private func inspection(_ d: LANDevice) -> some View {
+        let busy = scanner.inspecting.contains(d.ip)
+        HStack(spacing: 10) {
+            Button {
+                scanner.inspect(d)
+            } label: {
+                Label(busy ? "調査中…" : d.inspection == nil ? "詳しく調べる" : "もう一度調べる", systemImage: "magnifyingglass")
+            }
+            .disabled(busy || !d.isOnline || d.isThisDevice)
+            .help("よく使われる \(DeviceInspector.catalog.count) 個のポートを確認し、応答したサービスの名前・バージョン、Web サーバーの種類、10 回の ping による応答時間を調べます")
+            if busy { ProgressView().controlSize(.small) }
+            if d.mac != nil, !d.isThisDevice {
+                Button { scanner.wake(d) } label: { Label("Wake on LAN", systemImage: "power") }
+                    .help("この機器の MAC アドレス宛てに起動パケット（マジックパケット）を送ります。スリープ中・電源オフの PC や NAS を起こせます（機器側で Wake on LAN を有効にしておく必要があります）")
+            }
+            if let i = d.inspection {
+                Text("\(i.date.formatted(date: .abbreviated, time: .shortened)) に調査 · \(i.checkedPortCount) ポート中 \(i.ports.count) 個が開いています")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if d.isThisDevice {
+                Text("この Mac の待ち受けポートは「接続・待ち受け」で確認できます").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if let i = d.inspection {
+            if let p = i.ping {
+                InfoRow(label: "応答時間（ping 10 回）", value: p.received == 0 ? "応答なし（ping に答えない機器です）" : String(
+                    format: "平均 %.1f ms（最小 %.1f / 最大 %.1f）· ゆらぎ %.1f ms · パケットロス %.0f%%",
+                    p.avg, p.min, p.max, p.jitter, p.loss))
+            }
+            if let t = i.webTitle { InfoRow(label: "Web ページ", value: t) }
+            if let t = i.tlsName { InfoRow(label: "TLS 証明書", value: t) }
+            if i.ports.isEmpty {
+                Text("調べたポートはすべて閉じていました。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                    GridRow {
+                        Text("ポート"); Text("サービス"); Text("応答・バージョン")
+                    }
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(i.ports) { p in
+                        GridRow(alignment: .firstTextBaseline) {
+                            Text("\(p.port)").monospacedDigit()
+                            HStack(spacing: 4) {
+                                if p.risk != nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                                Text(p.service)
+                            }
+                            .help(p.risk ?? "")
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(p.banner ?? "—").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                if let r = p.risk { Text(r).font(.caption2).foregroundStyle(.orange) }
+                            }
+                        }
+                        .font(.callout)
+                    }
+                }
             }
         }
     }

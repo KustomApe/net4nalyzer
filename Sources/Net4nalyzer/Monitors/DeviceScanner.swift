@@ -4,7 +4,11 @@ struct LANDevice: Identifiable, Codable, Equatable {
     var id: String { ip }
     let ip: String
     var mac: String?
+    /// How the MAC was learned (nil in data saved before this was recorded: ARP).
+    var macSource: MACAddress.Source?
     var vendor: String?
+    /// IPv6 addresses seen for the device (from Bonjour).
+    var ipv6: [String]?
     var hostName: String?
     var bonjourName: String?
     var model: String?
@@ -30,6 +34,8 @@ struct LANDevice: Identifiable, Codable, Equatable {
     var ttl: Int?
     /// Marked by the user as their own / known device. Untrusted devices are flagged.
     var trusted: Bool?
+    /// Result of the latest on-request inspection (ports with banners, latency).
+    var inspection: DeviceInspection?
 
     var isTrusted: Bool { trusted == true || isThisDevice }
 
@@ -66,6 +72,7 @@ struct LANDevice: Identifiable, Codable, Equatable {
     /// Evidence shown in the detail pane, so a guess can be judged.
     var clues: [String] {
         var c: [String] = []
+        if let mac { c.append("MAC: \(mac)（\((macSource ?? .arp).label) より · \(MACAddress.kindLabel(mac))）") }
         if let n = bonjourName { c.append("Bonjour 名: \(n)") }
         if let n = mdnsName { c.append("mDNS 名: \(n)") }
         if let n = netbiosName { c.append("NetBIOS 名: \(n)") }
@@ -189,6 +196,10 @@ final class DeviceScanner: ObservableObject {
     }
     /// ARP spoofing findings from the latest scan (gateway MAC changed, one MAC on several IPs).
     @Published private(set) var spoofWarnings: [String] = []
+    /// Outcome of the last Wake-on-LAN request, shown under the list.
+    @Published var wakeNote: String?
+    /// IPs being inspected right now.
+    @Published private(set) var inspecting: Set<String> = []
 
     weak var events: SecurityEventLog?
 
@@ -235,6 +246,44 @@ final class DeviceScanner: ObservableObject {
         guard let i = devices.firstIndex(where: { $0.ip == device.ip }) else { return }
         devices[i].nickname = name.isEmpty ? nil : name
         save()
+    }
+
+    /// Looks closer at one device: more ports with banners, web server, latency.
+    func inspect(_ device: LANDevice) {
+        let ip = device.ip
+        guard !inspecting.contains(ip) else { return }
+        inspecting.insert(ip)
+        Task {
+            let result = await DeviceInspector.inspect(ip)
+            inspecting.remove(ip)
+            guard let i = devices.firstIndex(where: { $0.ip == ip }) else { return }
+            devices[i].inspection = result
+            // Fold what was learned into the identification clues.
+            let open = result.ports.map(\.port)
+            devices[i].openPorts = Array(Set(devices[i].openPorts ?? []).union(open.filter(DeviceProbe.ports.contains))).sorted()
+            devices[i].httpTitle = devices[i].httpTitle ?? result.webTitle
+            devices[i].tlsName = devices[i].tlsName ?? result.tlsName
+            save()
+        }
+    }
+
+    /// Sends a Wake-on-LAN packet to the device's MAC on the subnet it was last seen on.
+    func wake(_ device: LANDevice) {
+        guard let mac = device.mac else { return }
+        let net = scannedNetworks.first { $0.interface == device.interface } ?? scannedNetworks.first
+        var targets = ["255.255.255.255"]
+        if let net, let b = WakeOnLAN.broadcast(ip: net.ip, mask: net.netmask) { targets.insert(b, at: 0) }
+        let ok = WakeOnLAN.send(mac: mac, to: targets)
+        wakeNote = ok
+            ? "\(device.displayName) (\(mac)) に起動パケットを送りました。対応機器なら数十秒で起動します。"
+            : "起動パケットを送れませんでした。"
+        if ok, !device.isOnline {
+            // Look again once it has had time to boot.
+            Task {
+                try? await Task.sleep(for: .seconds(30))
+                if !isScanning { onAutoTick?() }
+            }
+        }
     }
 
     func forget(_ device: LANDevice) {
@@ -288,6 +337,10 @@ final class DeviceScanner: ObservableObject {
 
             // 2. ARP cache (MAC addresses; also hosts that ignore ping).
             let arp = await Self.arpTable(interface: nil).filter { networkOf[$0.key] != nil }
+            // This Mac's real MAC per interface, from its DHCP request (apps only see a masked one).
+            let ownMACs = Dictionary(await AddressConfig.load(for: plans.map(\.net)).compactMap { c in
+                c.clientMAC.map { (c.interface, $0) }
+            }, uniquingKeysWith: { a, _ in a })
 
             // 3. Bonjour names and services.
             phase = .bonjour
@@ -320,19 +373,14 @@ final class DeviceScanner: ObservableObject {
                 d.networkLabel = networkOf[ip]?.label
                 if let mac = arp[ip], mac != "02:00:00:00:00:00" {
                     // The router's MAC changing is the classic sign of ARP spoofing (a man-in-the-middle).
-                    if d.isGateway, let old = d.mac, old != mac {
+                    if d.isGateway, let old = d.mac, old != mac, (d.macSource ?? .arp) == .arp {
                         let msg = "ルーター \(ip) の MAC アドレスが \(old) から \(mac) に変わりました"
                         spoof.append(msg)
                         events?.record(.critical, .arp, "ルーターのなりすましの疑い",
                                        msg + "。ルーターを交換していなければ、LAN 内の機器が通信を横取りしている可能性があります。",
                                        key: "gwmac|\(ip)|\(mac)", quiet: 86400)
                     }
-                    // A known device that moved to a new IP keeps its trust and name.
-                    if d.mac == nil, let prior = devices.first(where: { $0.mac == mac && $0.ip != ip }) {
-                        d.trusted = d.trusted ?? prior.trusted
-                        d.nickname = d.nickname ?? prior.nickname
-                    }
-                    d.mac = mac; d.vendor = OUI.vendor(for: mac)
+                    adopt(mac, .arp, into: &d)
                 }
                 if let name = names[ip] { d.hostName = name }
                 if let b = bonjour[ip] {
@@ -341,7 +389,11 @@ final class DeviceScanner: ObservableObject {
                     d.model = b.model ?? d.model
                     d.services = Array(Set(d.services).union(b.serviceTypes)).sorted()
                     if d.hostName == nil { d.hostName = b.hostName }
+                    if !b.ipv6.isEmpty { d.ipv6 = Array(Set(d.ipv6 ?? []).union(b.ipv6)).sorted() }
+                    if let mac = b.mac { adopt(mac, .airplay, into: &d) }
                 }
+                if d.isThisDevice, let iface = d.interface, let mac = ownMACs[iface] { adopt(mac, .dhcp, into: &d) }
+                if let mac = (d.ipv6 ?? []).lazy.compactMap(MACAddress.fromEUI64).first { adopt(mac, .eui64, into: &d) }
                 if d.isThisDevice, d.bonjourName == nil { d.bonjourName = Host.current().localizedName }
                 byIP[ip] = d
             }
@@ -384,16 +436,35 @@ final class DeviceScanner: ObservableObject {
                 d.mdnsName = p.mdnsName ?? d.mdnsName
                 d.netbiosName = p.netbiosName ?? d.netbiosName
                 d.upnp = p.upnp ?? d.upnp
+                if let mac = p.netbiosMAC { adopt(mac, .netbios, into: &d) }
+                if let mac = p.upnp?.macAddress { adopt(mac, .upnp, into: &d) }
                 d.openPorts = p.openPorts
                 d.tlsName = p.tlsName ?? d.tlsName
                 d.httpTitle = p.httpTitle ?? d.httpTitle
                 byIP[ip] = d
             }
+            // Keep inspections that finished while this scan was running.
+            for d in devices where d.inspection != nil { byIP[d.ip]?.inspection = d.inspection }
             devices = byIP.values.sorted { $0.ipSortKey < $1.ipSortKey }
             lastScan = now
             phase = .idle
             save()
         }
+    }
+
+    /// Records a MAC unless a more reliable source already gave one.
+    private func adopt(_ mac: String, _ source: MACAddress.Source, into d: inout LANDevice) {
+        let rank: [MACAddress.Source] = [.arp, .dhcp, .netbios, .airplay, .upnp, .eui64]
+        if d.mac != nil, d.mac != mac,
+           let current = rank.firstIndex(of: d.macSource ?? .arp), let new = rank.firstIndex(of: source), new > current { return }
+        // A known device that moved to a new IP keeps its trust and name.
+        if d.mac == nil, let prior = devices.first(where: { $0.mac == mac && $0.ip != d.ip }) {
+            d.trusted = d.trusted ?? prior.trusted
+            d.nickname = d.nickname ?? prior.nickname
+        }
+        d.mac = mac
+        d.macSource = source
+        d.vendor = OUI.vendor(for: mac)
     }
 
     private func scheduleAuto() {
