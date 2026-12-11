@@ -5,6 +5,8 @@ import Network
 struct ProbeResult {
     var mdnsName: String?
     var netbiosName: String?
+    /// The adapter address NetBIOS reports with its names (often the real MAC).
+    var netbiosMAC: String?
     var upnp: UPnPInfo?
     var openPorts: [Int] = []
     var tlsName: String?
@@ -17,6 +19,8 @@ struct UPnPInfo: Codable, Equatable {
     var modelName: String?
     var modelNumber: String?
     var deviceType: String?
+    /// A MAC address stated in the description (<macAddress>, or a serial number that is one).
+    var macAddress: String?
 
     /// Friendly name, unless it is a generic placeholder ("UPNP IGD", "WFADevice"…); then maker + model.
     var displayName: String? {
@@ -41,7 +45,7 @@ enum DeviceProbe {
         async let open = openPorts(ip, ports)
         var r = ProbeResult()
         r.mdnsName = await mdns
-        r.netbiosName = await netbios
+        (r.netbiosName, r.netbiosMAC) = await netbios
         r.openPorts = await open
         r.upnp = upnp
         if r.openPorts.contains(443) { r.tlsName = await tlsCommonName(ip) }
@@ -64,23 +68,29 @@ enum DeviceProbe {
 
     // MARK: - NetBIOS node status (Windows, Samba, NAS, some printers)
 
-    static func netbiosName(_ ip: String) async -> String? {
+    static func netbiosName(_ ip: String) async -> (name: String?, mac: String?) {
         var packet: [UInt8] = [0x56, 0x78, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x20]
         let star: [UInt8] = [0x2A] + Array(repeating: 0, count: 15)
         for b in star { packet += [0x41 + (b >> 4), 0x41 + (b & 0x0F)] }
         packet += [0, 0, 0x21, 0, 1] // NBSTAT, IN
-        guard let r = await UDP.exchange(packet, host: ip, port: 137, timeout: 1.0), r.count > 57 else { return nil }
+        guard let r = await UDP.exchange(packet, host: ip, port: 137, timeout: 1.0), r.count > 57 else { return (nil, nil) }
         let count = Int(r[56])
-        var off = 57
-        for _ in 0..<count {
+        var found: String?
+        for i in 0..<count {
+            let off = 57 + i * 18
             guard off + 18 <= r.count else { break }
             let name = String(bytes: r[off..<off + 15], encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? ""
             let suffix = r[off + 15]
             let isGroup = r[off + 16] & 0x80 != 0
-            if suffix == 0, !isGroup, !name.isEmpty { return name }
-            off += 18
+            if found == nil, suffix == 0, !isGroup, !name.isEmpty { found = name }
         }
-        return nil
+        // The statistics that follow the names start with the adapter's MAC (Samba reports zeros).
+        let macOff = 57 + count * 18
+        var mac: String?
+        if macOff + 6 <= r.count {
+            mac = AddressConfig.normalizeMAC(r[macOff..<macOff + 6].map { String(format: "%02x", $0) }.joined(separator: ":"))
+        }
+        return (found, mac)
     }
 
     // MARK: - UPnP / SSDP (routers, TVs, game consoles, media servers, NAS)
@@ -165,6 +175,8 @@ enum DeviceProbe {
             case "modelName": if info.modelName == nil { info.modelName = v }
             case "modelNumber": if info.modelNumber == nil { info.modelNumber = v }
             case "deviceType": if info.deviceType == nil { info.deviceType = v }
+            case "macAddress", "MACAddress", "serialNumber":
+                if info.macAddress == nil { info.macAddress = MACAddress.parse(v) }
             default: break
             }
         }

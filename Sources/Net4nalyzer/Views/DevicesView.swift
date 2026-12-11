@@ -102,7 +102,11 @@ struct DevicesView: View {
                     }
                     .width(min: 170, ideal: 220)
                     TableColumn("IP アドレス") { Text($0.ip).monospacedDigit() }.width(min: 95, ideal: 105)
-                    TableColumn("MAC アドレス") { Text($0.mac ?? "—").font(.system(.callout, design: .monospaced)) }.width(min: 110, ideal: 130)
+                    TableColumn("MAC アドレス") { d in
+                        Text(d.mac ?? "—").font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(d.mac.map(MACAddress.isRandomized) == true ? .secondary : .primary)
+                            .help(d.mac.map { "\((d.macSource ?? .arp).label) で取得 · \(MACAddress.kindLabel($0))" } ?? "MAC アドレスは取得できませんでした")
+                    }.width(min: 110, ideal: 130)
                     TableColumn("メーカー") { Text($0.vendor ?? "—").lineLimit(1) }.width(min: 70, ideal: 110)
                     TableColumn("応答") { d in
                         Text(d.isOnline ? Format.ms(d.rtt) : "—")
@@ -152,7 +156,7 @@ struct DevicesView: View {
                 detail(d)
             }
 
-            Text("初回スキャン時に「ローカルネットワーク」へのアクセス許可を求められます。許可しないと他の機器が見つかりません。iPhone などは「プライベート Wi-Fi アドレス」によりメーカー名が分からない場合があります。")
+            Text("初回スキャン時に「ローカルネットワーク」へのアクセス許可を求められます。許可しないと他の機器が見つかりません。macOS が ARP を隠している場合、MAC アドレスは NetBIOS・AirPlay・IPv6 アドレス (EUI-64)・UPnP から分かる範囲で補います。iPhone などは「プライベート Wi-Fi アドレス」（ランダムな MAC）のためメーカー名が分かりません。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear {
@@ -204,8 +208,10 @@ struct DevicesView: View {
                 VStack(spacing: 6) {
                     InfoRow(label: "IP アドレス", value: d.ip)
                     InfoRow(label: "ネットワーク", value: d.networkLabel)
-                    InfoRow(label: "MAC アドレス", value: d.mac)
+                    InfoRow(label: "MAC アドレス", value: d.mac.map { "\($0)（\((d.macSource ?? .arp).label)）" })
+                    InfoRow(label: "MAC の種類", value: d.mac.map(MACAddress.kindLabel))
                     InfoRow(label: "メーカー", value: d.vendor)
+                    if let v6 = d.ipv6, !v6.isEmpty { InfoRow(label: "IPv6 アドレス", value: v6.joined(separator: "\n")) }
                     InfoRow(label: "初回検出", value: d.firstSeen.formatted(date: .abbreviated, time: .shortened))
                     InfoRow(label: "信頼", value: d.isThisDevice ? "この Mac" : d.isTrusted ? "信頼済み" : "未確認")
                 }

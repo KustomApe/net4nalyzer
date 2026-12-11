@@ -40,7 +40,7 @@ open build/Net4nalyzer.app
 - SSID の表示には位置情報の許可が必要です。それ以外は許可なしで動きます。
 - DHCP と IPv6 の情報は `ipconfig getsummary` から読み取っています。ルーター広告 (RA) にはルーターの本当の MAC が含まれるため、ARP が見えなくてもルーターのメーカーが分かります。
 - グローバル IP は ipify.org に問い合わせて取得しています。MAC アドレスのメーカー一覧は IEEE (standards-oui.ieee.org) から一度ダウンロードし、90日間キャッシュします。
-- デバイス一覧には、初回スキャン時に macOS が求める「ローカルネットワーク」へのアクセス許可が必要です。最近の macOS は一般のアプリに MAC アドレス (ARP) を公開しないため、MAC・メーカー欄が空になることがあります。その場合、名前と種類は Bonjour と逆引き DNS から推定します。
+- デバイス一覧には、初回スキャン時に macOS が求める「ローカルネットワーク」へのアクセス許可が必要です。最近の macOS は一般のアプリに MAC アドレス (ARP) を公開しません。その場合、MAC アドレスは NetBIOS の応答、AirPlay の deviceid、IPv6 アドレスに埋め込まれた MAC (EUI-64)、UPnP の機器情報、この Mac 自身は DHCP の要求から補い、詳細には取得元と種類（メーカー割り当てか、ランダムなプライベートアドレスか）を表示します。どれからも分からない機器は MAC・メーカー欄が空になり、名前と種類は Bonjour と逆引き DNS から推定します。
 - 不正アクセスの検知は「変化」を見ています。初回起動時の状態（待ち受けポート、DNS、アカウント、自動起動項目など）を基準として保存し、それ以降の変化をセキュリティログに記録します。基準は「接続・待ち受け」画面の「現在の状態を基準にする」で取り直せます。
 - 接続一覧は `nettop` から取得しています（`lsof` と違い、root や他ユーザーのプロセスも見えます）。sshd の認証ログは macOS が非公開にしているため、SSH の接続回数は sshd のプロセス数から推定しています。
 - LAN の新しい機器・ARP スプーフィングを常時見張るには、「LAN 内のデバイス」で「2分ごとに自動スキャン」をオンにしてください（設定は保存され、次回起動時から有効）。
@@ -84,7 +84,7 @@ To install, copy `build/Net4nalyzer.app` to `/Applications`. Regenerate the icon
 - Showing the SSID requires Location Services permission. Everything else works without it.
 - DHCP and IPv6 details come from `ipconfig getsummary`. Router advertisements carry the router's real MAC, so its vendor is known even when ARP is hidden.
 - The global IP is fetched from ipify.org. The MAC vendor list is downloaded once from IEEE (standards-oui.ieee.org) and cached for 90 days.
-- The device list needs the Local Network permission macOS asks for on the first scan. Recent macOS hides MAC addresses (ARP) from ordinary apps, so the MAC and vendor columns may be empty; names and device types then come from Bonjour and reverse DNS.
+- The device list needs the Local Network permission macOS asks for on the first scan. Recent macOS hides MAC addresses (ARP) from ordinary apps. The app then fills them in from NetBIOS replies, AirPlay's deviceid, MACs embedded in IPv6 addresses (EUI-64), UPnP descriptions and, for this Mac, its own DHCP request, and the detail pane shows where each came from and whether it is a maker-assigned or a randomized private address. Devices none of these cover keep empty MAC and vendor columns; names and device types then come from Bonjour and reverse DNS.
 - Intrusion detection watches for changes: the first launch saves a baseline (listening ports, DNS, accounts, launch items…) and later differences go to the security log. Reset the listener baseline from the Connections screen.
 - Connections come from `nettop`, which, unlike `lsof`, sees root and other users' processes. macOS keeps sshd's authentication messages private, so SSH connection counts are estimated from sshd processes.
 - To watch the LAN continuously for new devices and ARP spoofing, turn on "Rescan every 2 minutes" in LAN devices (remembered across launches).

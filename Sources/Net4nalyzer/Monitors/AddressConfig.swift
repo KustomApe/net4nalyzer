@@ -35,6 +35,8 @@ struct AddressConfig: Equatable, Identifiable {
     /// DHCPv6 server's DUID link-layer address (usually the router's MAC as well).
     var dhcpv6ServerMAC: String?
     var routerVendor: String?
+    /// This Mac's hardware address as sent in its DHCP request (chaddr): the real one, not the masked 02:00:….
+    var clientMAC: String?
 
     var methodLabel: String? {
         switch method {
@@ -94,6 +96,8 @@ struct AddressConfig: Equatable, Identifiable {
             if c.dhcpState == nil, let v = value(line, "State") { c.dhcpState = v }
             if c.router == nil, let v = value(line, "Router") { c.router = v }
             if let v = value(line, "RouterARPVerified") { c.routerARPVerified = v == "TRUE" }
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if c.clientMAC == nil, t.hasPrefix("chaddr = ") { c.clientMAC = normalizeMAC(String(t.dropFirst(9))) }
             // DHCP options: "name (type): value"
             guard let r = line.range(of: #"^\s*([a-z_0-9]+) \([a-z_0-9]+\): (.*)$"#, options: .regularExpression) else { continue }
             let body = line[r].trimmingCharacters(in: .whitespaces)
