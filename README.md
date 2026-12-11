@@ -16,7 +16,7 @@
 | 遅延 (Ping) | ルーター・1.1.1.1・8.8.8.8 に2秒ごとに ping。平均・最小・最大・ジッター・パケットロス |
 | Wi-Fi | 信号強度 (RSSI)、ノイズ、SN比、リンク速度、チャンネル、周波数帯、規格、信号の推移 |
 | アプリ別通信 | `nettop` によるプロセスごとのリアルタイム通信量 |
-| LAN 内のデバイス | ping スキャン・ARP・Bonjour・逆引き DNS でネットワーク内の機器を一覧表示。名前、IP、MAC、メーカー (IEEE OUI)、機器の種類、応答時間、オンライン状態。機器は記憶され、新しい機器には「新規」マークが付き、名前も付けられます。自分の機器を「信頼する」と、それ以外が「未確認」として目立ちます |
+| LAN 内のデバイス | ping スキャン・ARP・Bonjour・逆引き DNS でネットワーク内の機器を一覧表示。名前、IP、MAC、メーカー (IEEE OUI)、機器の種類、応答時間、オンライン状態。機器は記憶され、新しい機器には「新規」マークが付き、名前も付けられます。自分の機器を「信頼する」と、それ以外が「未確認」として目立ちます。機器を選んで「詳しく調べる」と、よく使われる約 45 個のポートを確認し、応答したサービスのバージョン（SSH・FTP などの挨拶文、Web サーバーの種類・リダイレクト先）、TLS 証明書、10 回の ping による応答時間・ゆらぎ・パケットロスを表示します。Telnet・RDP・VNC・認証なしになりがちなデータベースなど、危険なポートには理由を添えて警告します |
 | セキュリティ診断 | 不正アクセスの入口と痕跡を点検：ファイアウォール・ステルスモード・SIP・Gatekeeper・FileVault、共有サービス（SSH・画面共有・リモートマネジメント・ファイル共有・リモート Apple イベント）、遠隔操作アプリ、プロキシ・DNS・hosts・構成プロファイル、管理者アカウント、SSH の許可鍵、ネットワーク経由のログイン履歴、SSH への接続回数、Apple 以外の自動起動項目とその署名。スコアと対処方法を表示 |
 | 接続・待ち受け | 全プロセスの待ち受けポート（外部に公開中か）と通信中の接続を5秒ごとに表示。着信・発信、接続先の範囲（LAN / インターネット）、逆引き名、プログラムのコード署名 |
 | セキュリティログ | 検知したことの記録と macOS 通知：新しい機器の接続、ルーターの MAC 変化・ARP スプーフィング、外部からの着信、新しく開いた待ち受けポート、署名のないプログラムの外部通信、不審なポート（Tor・IRC など）への通信、DNS・プロキシ・アカウント・SSH 鍵・自動起動項目の変化。CSV 書き出し |
@@ -60,7 +60,7 @@ A macOS app that visualizes bandwidth, speed, and latency for your internet conn
 | Latency (Ping) | Pings the router, 1.1.1.1, and 8.8.8.8 every 2 seconds. Average/min/max/jitter/packet loss |
 | Wi-Fi | RSSI, noise, SNR, link speed, channel, band, Wi-Fi standard, signal trend |
 | Per-app traffic | Live per-process throughput from `nettop` |
-| LAN devices | Devices on the local network, found by ping sweep, ARP, Bonjour and reverse DNS: name, IP, MAC, vendor (IEEE OUI), device type, response time, online status. Devices are remembered, new ones are flagged, and you can name them. Mark your own devices as trusted so anything else stands out as unverified |
+| LAN devices | Devices on the local network, found by ping sweep, ARP, Bonjour and reverse DNS: name, IP, MAC, vendor (IEEE OUI), device type, response time, online status. Devices are remembered, new ones are flagged, and you can name them. Mark your own devices as trusted so anything else stands out as unverified. Select a device and choose "詳しく調べる" (inspect) to check about 45 common ports and see what answers (SSH/FTP greetings, web server type and redirects), its TLS certificate, and latency, jitter and loss over 10 pings. Risky open ports such as Telnet, RDP, VNC or databases that often run without a password are flagged with the reason |
 | Security check | Checks for ways in and traces of intrusion: firewall, stealth mode, SIP, Gatekeeper, FileVault, sharing services (SSH, Screen Sharing, Remote Management, File Sharing, Remote Apple Events), remote-control apps, proxy/DNS/hosts/configuration profiles, admin accounts, SSH authorized keys, network logins, SSH connection count, and non-Apple launch items with their signatures. Score and advice |
 | Connections | Every process's listening ports (and whether they're exposed) and live connections, every 5 seconds: inbound/outbound, LAN vs internet, reverse DNS, code signature |
 | Security log | Recorded events with macOS notifications: new devices, router MAC changes and ARP spoofing, inbound connections, newly opened listening ports, unsigned programs talking to the internet, connections to suspicious ports (Tor, IRC…), changes to DNS, proxy, accounts, SSH keys and launch items. CSV export |

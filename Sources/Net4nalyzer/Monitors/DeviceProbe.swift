@@ -214,11 +214,11 @@ enum DeviceProbe {
 
     // MARK: - TLS certificate and web page title
 
-    static func tlsCommonName(_ ip: String) async -> String? {
+    static func tlsCommonName(_ ip: String, port: Int = 443) async -> String? {
         let grabber = CertificateGrabber()
         let session = URLSession(configuration: .ephemeral, delegate: grabber, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        var req = URLRequest(url: URL(string: "https://\(ip)/")!)
+        var req = URLRequest(url: URL(string: port == 443 ? "https://\(ip)/" : "https://\(ip):\(port)/")!)
         req.timeoutInterval = 2
         _ = try? await session.data(for: req)
         return grabber.commonName
@@ -237,8 +237,8 @@ enum DeviceProbe {
         }
     }
 
-    static func httpTitle(_ ip: String) async -> String? {
-        var req = URLRequest(url: URL(string: "http://\(ip)/")!)
+    static func httpTitle(_ ip: String, port: Int = 80) async -> String? {
+        var req = URLRequest(url: URL(string: port == 80 ? "http://\(ip)/" : "http://\(ip):\(port)/")!)
         req.timeoutInterval = 2
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let html = String(data: data.prefix(65536), encoding: .utf8) ?? String(data: data.prefix(65536), encoding: .isoLatin1),

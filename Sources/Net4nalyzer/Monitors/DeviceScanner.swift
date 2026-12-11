@@ -34,6 +34,8 @@ struct LANDevice: Identifiable, Codable, Equatable {
     var ttl: Int?
     /// Marked by the user as their own / known device. Untrusted devices are flagged.
     var trusted: Bool?
+    /// Result of the latest on-request inspection (ports with banners, latency).
+    var inspection: DeviceInspection?
 
     var isTrusted: Bool { trusted == true || isThisDevice }
 
@@ -194,6 +196,8 @@ final class DeviceScanner: ObservableObject {
     }
     /// ARP spoofing findings from the latest scan (gateway MAC changed, one MAC on several IPs).
     @Published private(set) var spoofWarnings: [String] = []
+    /// IPs being inspected right now.
+    @Published private(set) var inspecting: Set<String> = []
 
     weak var events: SecurityEventLog?
 
@@ -240,6 +244,25 @@ final class DeviceScanner: ObservableObject {
         guard let i = devices.firstIndex(where: { $0.ip == device.ip }) else { return }
         devices[i].nickname = name.isEmpty ? nil : name
         save()
+    }
+
+    /// Looks closer at one device: more ports with banners, web server, latency.
+    func inspect(_ device: LANDevice) {
+        let ip = device.ip
+        guard !inspecting.contains(ip) else { return }
+        inspecting.insert(ip)
+        Task {
+            let result = await DeviceInspector.inspect(ip)
+            inspecting.remove(ip)
+            guard let i = devices.firstIndex(where: { $0.ip == ip }) else { return }
+            devices[i].inspection = result
+            // Fold what was learned into the identification clues.
+            let open = result.ports.map(\.port)
+            devices[i].openPorts = Array(Set(devices[i].openPorts ?? []).union(open.filter(DeviceProbe.ports.contains))).sorted()
+            devices[i].httpTitle = devices[i].httpTitle ?? result.webTitle
+            devices[i].tlsName = devices[i].tlsName ?? result.tlsName
+            save()
+        }
     }
 
     func forget(_ device: LANDevice) {
@@ -399,6 +422,8 @@ final class DeviceScanner: ObservableObject {
                 d.httpTitle = p.httpTitle ?? d.httpTitle
                 byIP[ip] = d
             }
+            // Keep inspections that finished while this scan was running.
+            for d in devices where d.inspection != nil { byIP[d.ip]?.inspection = d.inspection }
             devices = byIP.values.sorted { $0.ipSortKey < $1.ipSortKey }
             lastScan = now
             phase = .idle

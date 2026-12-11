@@ -226,6 +226,64 @@ struct DevicesView: View {
                 Text("公開サービス: " + d.services.map(Self.serviceLabel).joined(separator: "、"))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Divider()
+            inspection(d)
+        }
+    }
+
+    @ViewBuilder private func inspection(_ d: LANDevice) -> some View {
+        let busy = scanner.inspecting.contains(d.ip)
+        HStack(spacing: 10) {
+            Button {
+                scanner.inspect(d)
+            } label: {
+                Label(busy ? "調査中…" : d.inspection == nil ? "詳しく調べる" : "もう一度調べる", systemImage: "magnifyingglass")
+            }
+            .disabled(busy || !d.isOnline || d.isThisDevice)
+            .help("よく使われる \(DeviceInspector.catalog.count) 個のポートを確認し、応答したサービスの名前・バージョン、Web サーバーの種類、10 回の ping による応答時間を調べます")
+            if busy { ProgressView().controlSize(.small) }
+            if let i = d.inspection {
+                Text("\(i.date.formatted(date: .abbreviated, time: .shortened)) に調査 · \(i.checkedPortCount) ポート中 \(i.ports.count) 個が開いています")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if d.isThisDevice {
+                Text("この Mac の待ち受けポートは「接続・待ち受け」で確認できます").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if let i = d.inspection {
+            if let p = i.ping {
+                HStack(spacing: 16) {
+                    InfoRow(label: "応答時間", value: p.received == 0 ? "応答なし" : String(format: "平均 %.1f ms（最小 %.1f / 最大 %.1f）", p.avg, p.min, p.max))
+                    InfoRow(label: "ゆらぎ", value: p.received == 0 ? nil : String(format: "%.1f ms", p.jitter))
+                    InfoRow(label: "パケットロス", value: String(format: "%.0f%%（%d/%d 応答）", p.loss, p.received, p.sent))
+                }
+            }
+            if let t = i.webTitle { InfoRow(label: "Web ページ", value: t) }
+            if let t = i.tlsName { InfoRow(label: "TLS 証明書", value: t) }
+            if i.ports.isEmpty {
+                Text("調べたポートはすべて閉じていました。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                    GridRow {
+                        Text("ポート"); Text("サービス"); Text("応答・バージョン")
+                    }
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(i.ports) { p in
+                        GridRow(alignment: .firstTextBaseline) {
+                            Text("\(p.port)").monospacedDigit()
+                            HStack(spacing: 4) {
+                                if p.risk != nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                                Text(p.service)
+                            }
+                            .help(p.risk ?? "")
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(p.banner ?? "—").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                if let r = p.risk { Text(r).font(.caption2).foregroundStyle(.orange) }
+                            }
+                        }
+                        .font(.callout)
+                    }
+                }
+            }
         }
     }
 
