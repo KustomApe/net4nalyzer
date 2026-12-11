@@ -60,6 +60,8 @@ final class NetworkInfoMonitor: ObservableObject {
     @Published private(set) var mtu: Int?
     @Published private(set) var wifi: WiFiInfo?
     @Published private(set) var wifiHistory: [WiFiPoint] = []
+    /// DHCP lease and IPv6 router advertisement, per attached network.
+    @Published private(set) var addressConfigs: [AddressConfig] = []
 
     var onGatewayChange: ((String?) -> Void)?
 
@@ -111,6 +113,7 @@ final class NetworkInfoMonitor: ObservableObject {
             }
             dnsServers = Self.dnsServers()
             localNetworks = await Self.attachedNetworks(primary: iface)
+            addressConfigs = await AddressConfig.load(for: localNetworks)
             refreshWiFi()
             publicIP = await Self.fetchPublicIP("https://api.ipify.org")
             publicIPv6 = await Self.fetchPublicIP("https://api6.ipify.org")

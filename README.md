@@ -20,7 +20,7 @@
 | セキュリティ診断 | 不正アクセスの入口と痕跡を点検：ファイアウォール・ステルスモード・SIP・Gatekeeper・FileVault、共有サービス（SSH・画面共有・リモートマネジメント・ファイル共有・リモート Apple イベント）、遠隔操作アプリ、プロキシ・DNS・hosts・構成プロファイル、管理者アカウント、SSH の許可鍵、ネットワーク経由のログイン履歴、SSH への接続回数、Apple 以外の自動起動項目とその署名。スコアと対処方法を表示 |
 | 接続・待ち受け | 全プロセスの待ち受けポート（外部に公開中か）と通信中の接続を5秒ごとに表示。着信・発信、接続先の範囲（LAN / インターネット）、逆引き名、プログラムのコード署名 |
 | セキュリティログ | 検知したことの記録と macOS 通知：新しい機器の接続、ルーターの MAC 変化・ARP スプーフィング、外部からの着信、新しく開いた待ち受けポート、署名のないプログラムの外部通信、不審なポート（Tor・IRC など）への通信、DNS・プロキシ・アカウント・SSH 鍵・自動起動項目の変化。CSV 書き出し |
-| ネットワーク情報 | ローカル IP・グローバル IP、ゲートウェイ、DNS、MAC、MTU |
+| ネットワーク情報 | ローカル IP・グローバル IP、ゲートウェイ、DNS、MAC、MTU。接続中のネットワークごとの DHCP リース（DHCP サーバー、リース期間・期限、配布された DNS・NTP などのオプション）と IPv6 の設定（ルーター広告の送信元とその MAC・メーカー、プレフィックス、DHCPv6 の方式、IPv6 DNS） |
 
 メニューバーには常に `↓1.2M ↑340K` の形式で現在の速度が表示されます。クリックすると小さなグラフ、遅延、速度テストのボタンが開きます。
 
@@ -38,6 +38,7 @@ open build/Net4nalyzer.app
 - 通信量のカウンタは `sysctl(IFMIB_IFDATA)` から取得しています。`NET_RT_IFLIST2` は一般のアプリには 1KB 単位に丸められ、32bit に切り詰められた値しか返さないため使っていません。
 - 帯域の「すべて」は `en*` インターフェースの合計です（VPN などのトンネルは二重計上を避けるため除外）。
 - SSID の表示には位置情報の許可が必要です。それ以外は許可なしで動きます。
+- DHCP と IPv6 の情報は `ipconfig getsummary` から読み取っています。ルーター広告 (RA) にはルーターの本当の MAC が含まれるため、ARP が見えなくてもルーターのメーカーが分かります。
 - グローバル IP は ipify.org に問い合わせて取得しています。MAC アドレスのメーカー一覧は IEEE (standards-oui.ieee.org) から一度ダウンロードし、90日間キャッシュします。
 - デバイス一覧には、初回スキャン時に macOS が求める「ローカルネットワーク」へのアクセス許可が必要です。最近の macOS は一般のアプリに MAC アドレス (ARP) を公開しないため、MAC・メーカー欄が空になることがあります。その場合、名前と種類は Bonjour と逆引き DNS から推定します。
 - 不正アクセスの検知は「変化」を見ています。初回起動時の状態（待ち受けポート、DNS、アカウント、自動起動項目など）を基準として保存し、それ以降の変化をセキュリティログに記録します。基準は「接続・待ち受け」画面の「現在の状態を基準にする」で取り直せます。
@@ -63,7 +64,7 @@ A macOS app that visualizes bandwidth, speed, and latency for your internet conn
 | Security check | Checks for ways in and traces of intrusion: firewall, stealth mode, SIP, Gatekeeper, FileVault, sharing services (SSH, Screen Sharing, Remote Management, File Sharing, Remote Apple Events), remote-control apps, proxy/DNS/hosts/configuration profiles, admin accounts, SSH authorized keys, network logins, SSH connection count, and non-Apple launch items with their signatures. Score and advice |
 | Connections | Every process's listening ports (and whether they're exposed) and live connections, every 5 seconds: inbound/outbound, LAN vs internet, reverse DNS, code signature |
 | Security log | Recorded events with macOS notifications: new devices, router MAC changes and ARP spoofing, inbound connections, newly opened listening ports, unsigned programs talking to the internet, connections to suspicious ports (Tor, IRC…), changes to DNS, proxy, accounts, SSH keys and launch items. CSV export |
-| Network info | Local/global IP, gateway, DNS, MAC, MTU |
+| Network info | Local/global IP, gateway, DNS, MAC, MTU. Per attached network: the DHCP lease (server, lease time and expiry, DNS, NTP and other options handed out) and IPv6 setup (the advertising router with its MAC and vendor, prefixes, DHCPv6 mode, IPv6 DNS) |
 
 The menu bar always shows `↓1.2M ↑340K`. Click it for a mini chart, latency, and a speed-test button.
 
@@ -81,6 +82,7 @@ To install, copy `build/Net4nalyzer.app` to `/Applications`. Regenerate the icon
 - Traffic counters come from `sysctl(IFMIB_IFDATA)`. `NET_RT_IFLIST2` returns values rounded to 1 KB and truncated to 32 bits for regular apps, so it isn't used.
 - "All" in the bandwidth view adds up the `en*` interfaces only (VPN and other tunnels are excluded to avoid double counting).
 - Showing the SSID requires Location Services permission. Everything else works without it.
+- DHCP and IPv6 details come from `ipconfig getsummary`. Router advertisements carry the router's real MAC, so its vendor is known even when ARP is hidden.
 - The global IP is fetched from ipify.org. The MAC vendor list is downloaded once from IEEE (standards-oui.ieee.org) and cached for 90 days.
 - The device list needs the Local Network permission macOS asks for on the first scan. Recent macOS hides MAC addresses (ARP) from ordinary apps, so the MAC and vendor columns may be empty; names and device types then come from Bonjour and reverse DNS.
 - Intrusion detection watches for changes: the first launch saves a baseline (listening ports, DNS, accounts, launch items…) and later differences go to the security log. Reset the listener baseline from the Connections screen.
