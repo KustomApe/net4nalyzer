@@ -22,7 +22,9 @@ render() {
 
 publish() {
     local path="$1" content="$2" message="$3" sha current
+    # A missing file answers 404 with an error body on stdout: keep the sha only if it is one.
     sha="$(gh api "repos/$TAP/contents/$path" --jq .sha 2>/dev/null || true)"
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || sha=""
     if [ -n "$sha" ]; then
         current="$(gh api "repos/$TAP/contents/$path" --jq .content | base64 --decode)"
         if [ "$current" = "$content" ]; then
