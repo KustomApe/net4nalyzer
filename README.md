@@ -4,7 +4,22 @@
 
 ## 日本語
 
-インターネットの帯域・速度・遅延や、ネットワーク環境を可視化する macOS アプリです（SwiftUI + Swift Charts、macOS 14 以降）。
+インターネットの帯域・速度・遅延や、LAN・セキュリティの状態を可視化する macOS アプリです。Rust 製で、UI は GPU 描画の [rune](https://github.com/anomalyco/rune) を使っています（macOS 14 以降、Apple シリコン）。同じ機能をターミナルから使える CLI も付いています。
+
+### インストール（Homebrew）
+
+```sh
+brew tap kustomape/tap
+brew install --cask net4nalyzer     # ビルド済みの .app（/Applications に入り、net4nalyzer コマンドも使えます）
+# または、ソースからビルド
+brew install kustomape/tap/net4nalyzer
+```
+
+ソースからのビルド版は `$(brew --prefix)/opt/net4nalyzer/Net4nalyzer.app` に入ります。`/Applications` にリンクするとメニューバーアプリとして使えます：
+
+```sh
+ln -sf "$(brew --prefix)/opt/net4nalyzer/Net4nalyzer.app" /Applications/
+```
 
 ### 機能
 
@@ -22,16 +37,62 @@
 | セキュリティログ | 検知したことの記録と macOS 通知：新しい機器の接続、ルーターの MAC 変化・ARP スプーフィング、外部からの着信、新しく開いた待ち受けポート、署名のないプログラムの外部通信、不審なポート（Tor・IRC など）への通信、DNS・プロキシ・アカウント・SSH 鍵・自動起動項目の変化。CSV 書き出し |
 | ネットワーク情報 | ローカル IP・グローバル IP、ゲートウェイ、DNS、MAC、MTU。接続中のネットワークごとの DHCP リース（DHCP サーバー、リース期間・期限、配布された DNS・NTP などのオプション）と IPv6 の設定（ルーター広告の送信元とその MAC・メーカー、プレフィックス、DHCPv6 の方式、IPv6 DNS） |
 
-メニューバーには常に `↓1.2M ↑340K` の形式で現在の速度が表示されます。クリックすると小さなグラフ、遅延、速度テストのボタンが開きます。
+メニューバーには常に `↓1.2M ↑340K` の形式で現在の速度が表示されます（未確認の重要なセキュリティイベントがあると先頭に ⚠︎）。クリックするとウィンドウが開き、メニューから速度テストや LAN スキャンも実行できます。ウィンドウを閉じても計測と監視はメニューバーで続きます。
+
+### コマンドライン
+
+```text
+net4nalyzer                 ウィンドウとメニューバー項目を開く
+net4nalyzer info            接続・アドレス・DNS・DHCP リース・グローバル IP
+net4nalyzer bandwidth [秒]  現在の下り・上り速度（既定 10 秒）
+net4nalyzer ping [ホスト…]  ルーター・1.1.1.1・8.8.8.8（またはホスト）への遅延
+net4nalyzer speedtest       networkQuality による速度・応答性の計測（約 20 秒）
+net4nalyzer wifi            SSID・信号・ノイズ・チャンネル・規格
+net4nalyzer apps            プロセスごとの通信量
+net4nalyzer scan            LAN 内の機器を探す（約 15 秒）
+net4nalyzer inspect IP      1 台の機器のポート・バナー・TLS・ping を調べる
+net4nalyzer wake IP|MAC     Wake on LAN の起動パケットを送る
+net4nalyzer audit           セキュリティ診断（問題があれば終了コード 1）
+net4nalyzer connections     外部に公開中のポートと外部からの着信
+net4nalyzer events [N]      セキュリティログ
+```
+
+`info`・`wifi`・`scan`・`audit`・`connections`・`events` は `--json` で機械可読な出力になります。
 
 ### ビルド
 
+[rustup](https://rustup.rs) があれば、ツールチェーンは `rust-toolchain.toml` から自動で入ります。
+
 ```sh
-./scripts/build-app.sh      # → build/Net4nalyzer.app
-open build/Net4nalyzer.app
+cargo run --release               # 開発中の起動
+scripts/bundle.sh                 # → build/Net4nalyzer.app（アドホック署名）
+scripts/package.sh                # → dist/Net4nalyzer-macos-arm64.zip（リリース用）
+cargo test --workspace
 ```
 
-常用する場合は `build/Net4nalyzer.app` を `/Applications` にコピーしてください。アイコンは `swift scripts/make-icon.swift` で作り直せます。
+画面の確認用に、ウィンドウを開かずに描画できます（1 回分の実測値を使います）：
+
+```sh
+cargo run -- --snap out.png --scene security     # dashboard, bandwidth, speed, latency, wifi,
+                                                 # apps, devices, security, connections, events, info
+```
+
+### 構成
+
+| クレート | 役割 |
+|---|---|
+| `crates/common` | コマンド実行（タイムアウト付き）、データ保存、数値・日時の書式 |
+| `crates/traffic` | 帯域、ping、速度テスト、Wi-Fi、アプリ別通信、ネットワーク情報（DHCP・IPv6 RA） |
+| `crates/devices` | LAN スキャン（ping・ARP・Bonjour・NetBIOS・UPnP・EUI-64）、OUI、詳しい調査、Wake on LAN |
+| `crates/security` | セキュリティ診断、待ち受け・接続の監視、コード署名、セキュリティログ |
+| `crates/ui` | rune による画面（状態とビュー） |
+| `src/` | アプリ本体：CLI、バックグラウンドの計測スレッド、メニューバー、通知 |
+
+計測はすべて同期 API で、アプリ側のスレッドから呼び出し、結果を UI に渡しています。
+
+### リリース
+
+`VERSION` を更新し、`v<VERSION>` タグを push すると GitHub Actions が .app の zip を作ってリリースに添付し、`TAP_TOKEN` シークレットがあれば `KustomApe/homebrew-tap` の Cask と Formula を更新します（`scripts/homebrew-tap.sh`）。
 
 ### 補足
 
@@ -44,11 +105,24 @@ open build/Net4nalyzer.app
 - 不正アクセスの検知は「変化」を見ています。初回起動時の状態（待ち受けポート、DNS、アカウント、自動起動項目など）を基準として保存し、それ以降の変化をセキュリティログに記録します。基準は「接続・待ち受け」画面の「現在の状態を基準にする」で取り直せます。
 - 接続一覧は `nettop` から取得しています（`lsof` と違い、root や他ユーザーのプロセスも見えます）。sshd の認証ログは macOS が非公開にしているため、SSH の接続回数は sshd のプロセス数から推定しています。
 - LAN の新しい機器・ARP スプーフィングを常時見張るには、「LAN 内のデバイス」で「2分ごとに自動スキャン」をオンにしてください（設定は保存され、次回起動時から有効）。
-- デバッグ用：`NET4NALYZER_SNAPSHOT=<dir>` を付けて起動すると、全画面を PNG に書き出して終了します。
+- データは `~/Library/Application Support/Net4nalyzer` に保存されます（Swift 版のファイルもそのまま読み込めます）。`NET4NALYZER_DATA_DIR` で場所を変えられます。
+- セキュリティイベントの通知は `osascript` の `display notification` で表示します。
+- ビルド済みの .app はアドホック署名です。Cask はインストール時に quarantine 属性を外します。
 
 ## English
 
-A macOS app that visualizes bandwidth, speed, and latency for your internet connection (SwiftUI + Swift Charts, macOS 14+).
+A macOS app that visualizes internet bandwidth, speed and latency along with the state of your LAN and security. It is written in Rust with the GPU-rendered [rune](https://github.com/anomalyco/rune) UI (macOS 14+, Apple silicon), and ships a CLI that offers the same measurements in the terminal.
+
+### Install (Homebrew)
+
+```sh
+brew tap kustomape/tap
+brew install --cask net4nalyzer     # prebuilt .app in /Applications, plus the net4nalyzer command
+# or build from source
+brew install kustomape/tap/net4nalyzer
+```
+
+The source build lives in `$(brew --prefix)/opt/net4nalyzer/Net4nalyzer.app`; link it into `/Applications` to use it as a menu bar app.
 
 ### Features
 
@@ -66,16 +140,29 @@ A macOS app that visualizes bandwidth, speed, and latency for your internet conn
 | Security log | Recorded events with macOS notifications: new devices, router MAC changes and ARP spoofing, inbound connections, newly opened listening ports, unsigned programs talking to the internet, connections to suspicious ports (Tor, IRC…), changes to DNS, proxy, accounts, SSH keys and launch items. CSV export |
 | Network info | Local/global IP, gateway, DNS, MAC, MTU. Per attached network: the DHCP lease (server, lease time and expiry, DNS, NTP and other options handed out) and IPv6 setup (the advertising router with its MAC and vendor, prefixes, DHCPv6 mode, IPv6 DNS) |
 
-The menu bar always shows `↓1.2M ↑340K`. Click it for a mini chart, latency, and a speed-test button.
+The menu bar always shows the current rate as `↓1.2M ↑340K` (prefixed with ⚠︎ while serious security events are unacknowledged). Clicking it opens the window; its menu also runs a speed test or a LAN scan. Closing the window keeps measuring and monitoring from the menu bar.
+
+### Command line
+
+Run `net4nalyzer help` for the list: `info`, `bandwidth`, `ping`, `speedtest`, `wifi`, `apps`, `scan`, `inspect IP`, `wake IP|MAC`, `audit`, `connections`, `events`. Most accept `--json`. `audit` exits with 1 when a check fails.
 
 ### Build
 
 ```sh
-./scripts/build-app.sh      # → build/Net4nalyzer.app
-open build/Net4nalyzer.app
+cargo run --release
+scripts/bundle.sh                 # → build/Net4nalyzer.app (ad-hoc signed)
+scripts/package.sh                # → dist/Net4nalyzer-macos-arm64.zip
+cargo test --workspace
+cargo run -- --snap out.png --scene devices   # render a screen headless
 ```
 
-To install, copy `build/Net4nalyzer.app` to `/Applications`. Regenerate the icon with `swift scripts/make-icon.swift`.
+### Layout
+
+`crates/common` (commands, storage, formatting), `crates/traffic` (bandwidth, ping, speed test, Wi-Fi, per-app traffic, network info), `crates/devices` (LAN discovery, OUI, inspection, Wake-on-LAN), `crates/security` (audit, listeners and connections, code signing, event log), `crates/ui` (rune screens) and `src/` (CLI, worker threads, menu bar item, notifications).
+
+### Releasing
+
+Bump `VERSION` and push a `v<VERSION>` tag. GitHub Actions builds the zip, attaches it to a release and, when the `TAP_TOKEN` secret is set, updates the cask and formula in `KustomApe/homebrew-tap`.
 
 ### Notes
 
@@ -88,4 +175,4 @@ To install, copy `build/Net4nalyzer.app` to `/Applications`. Regenerate the icon
 - Intrusion detection watches for changes: the first launch saves a baseline (listening ports, DNS, accounts, launch items…) and later differences go to the security log. Reset the listener baseline from the Connections screen.
 - Connections come from `nettop`, which, unlike `lsof`, sees root and other users' processes. macOS keeps sshd's authentication messages private, so SSH connection counts are estimated from sshd processes.
 - To watch the LAN continuously for new devices and ARP spoofing, turn on "Rescan every 2 minutes" in LAN devices (remembered across launches).
-- Debug: `NET4NALYZER_SNAPSHOT=<dir>` writes a PNG of every screen and then quits.
+- Data lives in `~/Library/Application Support/Net4nalyzer` (files from the Swift version are read as-is); override with `NET4NALYZER_DATA_DIR`.
