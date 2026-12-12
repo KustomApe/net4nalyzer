@@ -13,16 +13,17 @@ cask "net4nalyzer" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
-  conflicts_with formula: "net4nalyzer"
+  depends_on macos: :sonoma
 
   app "Net4nalyzer.app"
   binary "#{appdir}/Net4nalyzer.app/Contents/MacOS/net4nalyzer"
 
   # The app is ad-hoc signed, not notarised: let Gatekeeper open it.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Net4nalyzer.app"]
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:           ["-dr", "com.apple.quarantine", "{{appdir}}/Net4nalyzer.app"],
+        writable_paths: ["Net4nalyzer.app"],
+        writable_base:  :appdir
   end
 
   zap trash: [
