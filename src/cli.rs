@@ -1,0 +1,587 @@
+//! `net4nalyzer <command>`: the measurements without the window, for the terminal and scripts.
+
+use std::io::Write;
+use std::time::Duration;
+
+use net4nalyzer_common::format;
+use net4nalyzer_devices::{self as devices, DeviceBook};
+use net4nalyzer_security::audit::{Auditor, Group, Status};
+use net4nalyzer_security::connections::ConnectionWatcher;
+use net4nalyzer_security::events::EventLog;
+use net4nalyzer_traffic::{apps, bandwidth::BandwidthSampler, info, latency, speedtest, wifi};
+
+pub const COMMANDS: &[(&str, &str)] = &[
+    (
+        "info",
+        "Connection, addresses, DNS, DHCP lease and global IP",
+    ),
+    (
+        "bandwidth [SECS]",
+        "Live download/upload rate (default 10 s)",
+    ),
+    (
+        "ping [HOST…]",
+        "Round-trip time to the router, 1.1.1.1 and 8.8.8.8 (or HOSTs)",
+    ),
+    (
+        "speedtest",
+        "Download/upload capacity and responsiveness (networkQuality, ~20 s)",
+    ),
+    ("wifi", "SSID, signal, noise, channel and PHY mode"),
+    ("apps", "Per-process traffic right now"),
+    ("scan", "Find devices on the local networks (~15 s)"),
+    (
+        "inspect IP",
+        "Open ports, banners, TLS and a ping series for one device",
+    ),
+    ("wake IP|MAC", "Send a Wake-on-LAN magic packet"),
+    (
+        "audit",
+        "Security checks (firewall, sharing, DNS, accounts, launch items…)",
+    ),
+    (
+        "connections",
+        "Listening ports and connections from outside",
+    ),
+    ("events [N]", "The security log (latest N, default 30)"),
+];
+
+/// The first argument names a command this module runs.
+pub fn is_command(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-V" | "--version" | "version" | "-h" | "--help" | "help"
+    ) || COMMANDS
+        .iter()
+        .any(|(c, _)| c.split(' ').next() == Some(arg))
+}
+
+fn usage() -> String {
+    let mut s = format!(
+        "Net4nalyzer {} — network monitor for macOS\n\nUSAGE:\n  net4nalyzer             open the window (and the menu bar item)\n  net4nalyzer <command>\n\nCOMMANDS:\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    for (c, d) in COMMANDS {
+        s.push_str(&format!("  {c:<18} {d}\n"));
+    }
+    s.push_str("\nAdd --json to info, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s
+}
+
+fn json<T: serde::Serialize>(v: &T) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+/// Runs a command and returns the exit code.
+pub fn run(args: &[String]) -> i32 {
+    let as_json = args.iter().any(|a| a == "--json");
+    let args: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| *a != "--json")
+        .collect();
+    let rest = &args[1..];
+    match args[0] {
+        "-V" | "--version" | "version" => {
+            println!("net4nalyzer {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        "-h" | "--help" | "help" => {
+            print!("{}", usage());
+            0
+        }
+        "info" => info_cmd(as_json),
+        "bandwidth" => bandwidth(rest.first().and_then(|s| s.parse().ok()).unwrap_or(10)),
+        "ping" => ping(rest),
+        "speedtest" => speed(),
+        "wifi" => wifi_cmd(as_json),
+        "apps" => apps_cmd(),
+        "scan" => scan(as_json),
+        "inspect" => match rest.first() {
+            Some(ip) => inspect(ip),
+            None => fail("usage: net4nalyzer inspect IP"),
+        },
+        "wake" => match rest.first() {
+            Some(target) => wake(target),
+            None => fail("usage: net4nalyzer wake IP|MAC"),
+        },
+        "audit" => audit(as_json),
+        "connections" => connections(as_json),
+        "events" => events(
+            rest.first().and_then(|s| s.parse().ok()).unwrap_or(30),
+            as_json,
+        ),
+        other => fail(&format!("unknown command: {other}\n\n{}", usage())),
+    }
+}
+
+fn fail(message: &str) -> i32 {
+    eprintln!("{message}");
+    2
+}
+
+fn row(name: &str, value: impl AsRef<str>) {
+    println!("  {name:<22} {}", value.as_ref());
+}
+
+fn opt(v: &Option<String>) -> &str {
+    v.as_deref().unwrap_or("—")
+}
+
+fn info_cmd(as_json: bool) -> i32 {
+    let i = info::read();
+    let public = info::fetch_public_ip();
+    if as_json {
+        json(&serde_json::json!({
+            "connected": i.is_connected,
+            "interface": i.primary_interface,
+            "ipv4": i.local_ipv4,
+            "netmask": i.netmask,
+            "ipv6": i.local_ipv6,
+            "gateway": i.gateway,
+            "dns": i.dns_servers,
+            "mac": i.mac_address,
+            "mtu": i.mtu,
+            "public_ipv4": public.v4,
+            "public_ipv6": public.v6,
+            "networks": i.local_networks.iter().map(|n| serde_json::json!({"interface": n.interface, "cidr": n.cidr(), "gateway": n.gateway, "wifi": n.is_wifi})).collect::<Vec<_>>(),
+        }));
+        return 0;
+    }
+    println!("Connection");
+    row(
+        "Status",
+        if i.is_connected {
+            format!("{:?}", i.connection_type)
+        } else {
+            "Disconnected".into()
+        },
+    );
+    row("Interface", opt(&i.primary_interface));
+    row("IPv4", opt(&i.local_ipv4));
+    row("Netmask", opt(&i.netmask));
+    row("IPv6", opt(&i.local_ipv6));
+    row("Router", opt(&i.gateway));
+    row("MAC", opt(&i.mac_address));
+    row("MTU", i.mtu.map_or("—".into(), |m| m.to_string()));
+    row(
+        "DNS",
+        if i.dns_servers.is_empty() {
+            "—".into()
+        } else {
+            i.dns_servers.join(", ")
+        },
+    );
+    row("Global IPv4", opt(&public.v4));
+    row("Global IPv6", opt(&public.v6));
+    for c in &i.address_configs {
+        println!("\n{} ({})", c.label, c.interface);
+        row("IPv4 config", opt(&c.method_label()));
+        row("DHCP server", opt(&c.dhcp_server));
+        if let Some(exp) = c.lease_expiry {
+            row("Lease expires", format::timestamp(exp));
+        }
+        if c.has_ipv6_info() {
+            row("IPv6 config", opt(&c.v6_method_label()));
+            row("RA router", opt(&c.ra_router));
+            if !c.prefixes.is_empty() {
+                row("Prefixes", c.prefixes.join(", "));
+            }
+        }
+    }
+    if i.local_networks.len() > 1 {
+        println!("\nAttached networks");
+        for n in &i.local_networks {
+            row(
+                &n.label(),
+                format!("{}  router {}", n.cidr(), opt(&n.gateway)),
+            );
+        }
+    }
+    0
+}
+
+fn bandwidth(secs: u64) -> i32 {
+    let mut sampler = BandwidthSampler::new();
+    sampler.sample();
+    println!("{:>8}  {:>12}  {:>12}", "time", "download", "upload");
+    for _ in 0..secs.max(1) {
+        std::thread::sleep(Duration::from_secs(1));
+        let s = sampler.sample();
+        println!(
+            "{:>8}  {:>12}  {:>12}",
+            format::time_of_day(s.current.time),
+            format::bitrate(s.current.download * 8.0),
+            format::bitrate(s.current.upload * 8.0)
+        );
+        let _ = std::io::stdout().flush();
+    }
+    0
+}
+
+fn ping(hosts: &[&str]) -> i32 {
+    if !hosts.is_empty() {
+        let mut code = 0;
+        for h in hosts {
+            match latency::ping(h) {
+                Some(rtt) => println!("{h:<24} {}", format::ms(Some(rtt))),
+                None => {
+                    println!("{h:<24} no reply");
+                    code = 1;
+                }
+            }
+        }
+        return code;
+    }
+    let mut m = latency::LatencyMonitor::new();
+    m.set_gateway(info::read().gateway.as_deref());
+    // Spaced like the window's 2 s cadence: back-to-back pings get rate-limited and read as loss.
+    for i in 0..5 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        m.tick();
+    }
+    println!(
+        "{:<14} {:>9} {:>9} {:>9} {:>9} {:>7}",
+        "target", "last", "avg", "min", "jitter", "loss"
+    );
+    for (label, s) in m.stats() {
+        println!(
+            "{label:<14} {:>9} {:>9} {:>9} {:>9} {:>6.0}%",
+            format::ms(s.last),
+            format::ms(s.average),
+            format::ms(s.min),
+            format::ms(s.jitter),
+            s.loss_percent
+        );
+    }
+    0
+}
+
+fn speed() -> i32 {
+    eprintln!("Measuring (about 20 seconds)…");
+    match speedtest::run(false, None) {
+        Ok(r) => {
+            row("Download", format::bitrate(r.download));
+            row("Upload", format::bitrate(r.upload));
+            row("Idle latency", format::ms(r.base_rtt));
+            row(
+                "Responsiveness",
+                r.responsiveness
+                    .map_or("—".into(), |v| format!("{v:.0} RPM")),
+            );
+            row("Interface", opt(&r.interface));
+            let _ = speedtest::SpeedTestHistory::load().push(r);
+            0
+        }
+        Err(e) => fail(&e.to_string()),
+    }
+}
+
+fn wifi_cmd(as_json: bool) -> i32 {
+    let Some(w) = wifi::read() else {
+        return fail("Wi-Fi is off or not available");
+    };
+    if as_json {
+        json(&serde_json::json!({
+            "interface": w.interface, "ssid": w.ssid, "rssi": w.rssi, "noise": w.noise, "snr": w.snr(),
+            "tx_rate": w.tx_rate, "channel": w.channel, "band": w.band, "channel_width": w.channel_width,
+            "phy_mode": w.phy_mode, "security": w.security,
+        }));
+        return 0;
+    }
+    row("Interface", opt(&w.interface));
+    row(
+        "SSID",
+        w.ssid
+            .as_deref()
+            .unwrap_or("(hidden: needs Location permission)"),
+    );
+    row("Signal", w.rssi.map_or("—".into(), |r| format!("{r} dBm")));
+    row("Noise", w.noise.map_or("—".into(), |r| format!("{r} dBm")));
+    row("SNR", w.snr().map_or("—".into(), |r| format!("{r} dB")));
+    row("Tx rate", format!("{:.0} Mbps", w.tx_rate));
+    row(
+        "Channel",
+        format!(
+            "{} ({}, {})",
+            opt(&w.channel.map(|c| c.to_string())),
+            opt(&w.band),
+            opt(&w.channel_width)
+        ),
+    );
+    row("PHY mode", opt(&w.phy_mode));
+    row("Security", opt(&w.security));
+    0
+}
+
+fn apps_cmd() -> i32 {
+    let Some(mut list) = apps::sample() else {
+        return fail("nettop is unavailable");
+    };
+    list.sort_by(|a, b| b.total().total_cmp(&a.total()));
+    println!(
+        "{:<32} {:>7} {:>12} {:>12}",
+        "process", "pid", "download", "upload"
+    );
+    for p in list.iter().take(25) {
+        println!(
+            "{:<32} {:>7} {:>12} {:>12}",
+            truncate(&p.name, 32),
+            p.pid,
+            format::byte_rate(p.download),
+            format::byte_rate(p.upload)
+        );
+    }
+    0
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_owned()
+    } else {
+        s.chars().take(n - 1).chain(['…']).collect()
+    }
+}
+
+fn scan(as_json: bool) -> i32 {
+    let book = std::sync::Mutex::new(DeviceBook::load());
+    let nets = devices::attached_networks();
+    let mut last = String::new();
+    let result = devices::scan_book(&book, &nets, &mut |p| {
+        let l = p.label();
+        if l != last && !as_json {
+            eprintln!("{l}");
+            last = l;
+        }
+    });
+    let summary = match result {
+        Ok(s) => s,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let book = book.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut list: Vec<_> = book.devices().iter().filter(|d| d.is_online).collect();
+    list.sort_by_key(|d| d.ip_sort_key());
+    if as_json {
+        json(&list);
+        return 0;
+    }
+    println!(
+        "{:<16} {:<18} {:<28} {:<22} {:>8}",
+        "IP", "MAC", "name", "vendor", "rtt"
+    );
+    for d in &list {
+        println!(
+            "{:<16} {:<18} {:<28} {:<22} {:>8}{}",
+            d.ip,
+            d.mac.as_deref().unwrap_or("—"),
+            truncate(&d.display_name(), 28),
+            truncate(d.vendor.as_deref().unwrap_or("—"), 22),
+            format::ms(d.rtt),
+            if d.is_this_device {
+                "  (this Mac)"
+            } else if d.is_gateway {
+                "  (router)"
+            } else {
+                ""
+            }
+        );
+    }
+    for w in &summary.spoof_warnings {
+        println!("\n! {w}");
+    }
+    let log = EventLog::load();
+    drop(log); // the window records alerts in the log; the CLI only prints
+    0
+}
+
+fn inspect(ip: &str) -> i32 {
+    eprintln!("Inspecting {ip}…");
+    let i = devices::inspect(ip);
+    if let Some(p) = &i.ping {
+        row(
+            "Ping (10)",
+            if p.received == 0 {
+                "no reply".into()
+            } else {
+                format!(
+                    "avg {:.1} ms, jitter {:.1} ms, loss {:.0}%",
+                    p.avg,
+                    p.jitter,
+                    p.loss()
+                )
+            },
+        );
+    }
+    if let Some(t) = &i.web_title {
+        row("Web page", t);
+    }
+    if let Some(c) = &i.tls {
+        row(
+            "TLS certificate",
+            format!("{} (issuer {})", c.short_name(), c.issuer),
+        );
+    }
+    println!("\n{} of {} ports open", i.ports.len(), i.checked_port_count);
+    for p in &i.ports {
+        println!(
+            "  {:>5}  {:<22} {}",
+            p.port,
+            p.service,
+            p.banner.as_deref().unwrap_or("")
+        );
+        if let Some(r) = &p.risk {
+            println!("         ! {r}");
+        }
+    }
+    0
+}
+
+fn wake(target: &str) -> i32 {
+    let book = DeviceBook::load();
+    let (mac, network) = match devices::mac::parse(target) {
+        Some(mac) => (mac, None),
+        None => match book
+            .device(target)
+            .and_then(|d| d.mac.clone().map(|m| (m, d.interface.clone())))
+        {
+            Some((mac, iface)) => (
+                mac,
+                devices::attached_networks()
+                    .into_iter()
+                    .find(|n| Some(&n.interface) == iface.as_ref()),
+            ),
+            None => {
+                return fail(&format!(
+                    "{target}: no MAC address known (run `net4nalyzer scan` first, or pass the MAC)"
+                ));
+            }
+        },
+    };
+    if devices::wol::wake(&mac, network.as_ref()) {
+        println!("Sent a magic packet to {mac}");
+        0
+    } else {
+        fail("could not send the magic packet")
+    }
+}
+
+fn status_mark(s: Status) -> &'static str {
+    match s {
+        Status::Ok => "  ok ",
+        Status::Info => " info",
+        Status::Warn => " WARN",
+        Status::Bad => "  BAD",
+    }
+}
+
+fn audit(as_json: bool) -> i32 {
+    let listeners = ConnectionWatcher::new()
+        .poll()
+        .map(|s| s.listeners)
+        .unwrap_or_default();
+    let report = Auditor::new().run(&listeners);
+    if as_json {
+        json(&report.checks);
+        return 0;
+    }
+    println!(
+        "Security score {} ({} to look at)\n",
+        report.score(),
+        report.problem_count()
+    );
+    for g in Group::ALL {
+        let checks = report.checks_in(g);
+        if checks.is_empty() {
+            continue;
+        }
+        println!("{}", g.label());
+        for c in checks {
+            println!("  [{}] {} — {}", status_mark(c.status), c.title, c.detail);
+            if c.status <= Status::Warn
+                && let Some(a) = &c.advice
+            {
+                println!("          → {a}");
+            }
+        }
+        println!();
+    }
+    i32::from(report.checks.iter().any(|c| c.status == Status::Bad))
+}
+
+fn connections(as_json: bool) -> i32 {
+    let Some(snap) = ConnectionWatcher::new().poll() else {
+        return fail("could not read connections");
+    };
+    if as_json {
+        json(&serde_json::json!({
+            "listeners": snap.listeners.iter().map(|l| serde_json::json!({"proto": l.proto, "address": l.address, "port": l.port, "process": l.process, "pid": l.pid, "exposed": l.is_exposed(), "signing": l.signing.label()})).collect::<Vec<_>>(),
+            "connections": snap.connections.iter().map(|c| serde_json::json!({"proto": c.proto, "local": format!("{}:{}", c.local_address, c.local_port), "remote": format!("{}:{}", c.remote_address, c.remote_port), "state": c.state, "process": c.process, "pid": c.pid, "inbound": c.inbound, "scope": c.scope().label()})).collect::<Vec<_>>(),
+        }));
+        return 0;
+    }
+    println!("Listening (reachable from other devices)");
+    for l in snap.exposed_listeners() {
+        println!(
+            "  {:<4} {:>5}  {:<20} {} ({})",
+            l.proto,
+            l.port,
+            l.service().unwrap_or(""),
+            l.process,
+            l.pid
+        );
+    }
+    let inbound = snap.inbound_connections();
+    println!("\nInbound connections: {}", inbound.len());
+    for c in inbound {
+        println!(
+            "  {}:{} → :{}  {} [{}]",
+            c.remote_address,
+            c.remote_port,
+            c.local_port,
+            c.process,
+            c.scope().label()
+        );
+    }
+    0
+}
+
+fn events(n: usize, as_json: bool) -> i32 {
+    let log = EventLog::load();
+    let list: Vec<_> = log.events().iter().take(n).collect();
+    if as_json {
+        json(&list);
+        return 0;
+    }
+    if list.is_empty() {
+        println!("No events yet.");
+    }
+    for e in list {
+        println!(
+            "{}  [{}] {}{}",
+            format::timestamp(e.date),
+            e.severity.label(),
+            e.title,
+            if e.acknowledged { "" } else { "  *" }
+        );
+        if !e.detail.is_empty() {
+            println!("                     {}", e.detail);
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognises_commands_but_not_rune_flags() {
+        assert!(is_command("scan"));
+        assert!(is_command("--version"));
+        assert!(is_command("inspect"));
+        assert!(!is_command("--snap"));
+        assert!(!is_command("-psn_0_1234"));
+    }
+}

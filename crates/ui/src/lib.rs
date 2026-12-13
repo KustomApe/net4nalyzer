@@ -1,0 +1,432 @@
+//! Net4nalyzer's window: a sidebar of sections and the selected section's screen.
+//!
+//! [`Ui`] is the whole window state. Background workers (in the app crate) measure and push
+//! results in with `AppHandle::update`; the screens ask for work with [`Command`]s through the
+//! sink the app installs with [`Ui::set_sink`].
+
+pub mod icons;
+pub use icons::tray_icon;
+mod screens;
+pub mod theme;
+pub mod widgets;
+
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use net4nalyzer_devices::DeviceBook;
+
+use net4nalyzer_security::audit::AuditReport;
+use net4nalyzer_security::connections::ConnectionsSnapshot;
+use net4nalyzer_security::events::{EventKind, EventLog, SecurityEvent, Severity};
+use net4nalyzer_traffic::apps::ProcessTraffic;
+use net4nalyzer_traffic::bandwidth::BandwidthSnapshot;
+use net4nalyzer_traffic::info::{NetworkInfo, PublicIp};
+use net4nalyzer_traffic::latency::{LatencyPoint, LatencyStats, Target};
+use net4nalyzer_traffic::speedtest::SpeedTestResult;
+use net4nalyzer_traffic::wifi::{WiFiInfo, WiFiPoint};
+use rune::{Cx, El, ScrollSpec, TextEdit, col, row, spacer};
+use theme::Palette;
+use widgets::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Dashboard,
+    Bandwidth,
+    SpeedTest,
+    Latency,
+    WiFi,
+    Apps,
+    Devices,
+    Security,
+    Connections,
+    Events,
+    Info,
+}
+
+impl Section {
+    pub const ALL: [Section; 11] = [
+        Section::Dashboard,
+        Section::Bandwidth,
+        Section::SpeedTest,
+        Section::Latency,
+        Section::WiFi,
+        Section::Apps,
+        Section::Devices,
+        Section::Security,
+        Section::Connections,
+        Section::Events,
+        Section::Info,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::Dashboard => "ダッシュボード",
+            Section::Bandwidth => "帯域",
+            Section::SpeedTest => "速度テスト",
+            Section::Latency => "遅延 (Ping)",
+            Section::WiFi => "Wi-Fi",
+            Section::Apps => "アプリ別通信",
+            Section::Devices => "LAN 内のデバイス",
+            Section::Security => "セキュリティ診断",
+            Section::Connections => "接続・待ち受け",
+            Section::Events => "セキュリティログ",
+            Section::Info => "ネットワーク情報",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Section::Dashboard => "dashboard",
+            Section::Bandwidth => "bandwidth",
+            Section::SpeedTest => "speedtest",
+            Section::Latency => "latency",
+            Section::WiFi => "wifi",
+            Section::Apps => "apps",
+            Section::Devices => "devices",
+            Section::Security => "security",
+            Section::Connections => "connections",
+            Section::Events => "events",
+            Section::Info => "info",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Section> {
+        Section::ALL.into_iter().find(|s| s.slug() == slug)
+    }
+}
+
+/// Work the screens ask the app's workers to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// Bandwidth for one interface, or every `en*` combined (`None`).
+    SelectInterface(Option<String>),
+    RunSpeedTest,
+    ClearSpeedHistory,
+    RefreshInfo,
+    RunAudit,
+    ResetListenerBaseline,
+    SetConnectionsEnabled(bool),
+    ScanDevices,
+    SetAutoRescan(bool),
+    /// Port check, banners and pings for one device (by IP).
+    InspectDevice(String),
+    /// Wake-on-LAN magic packet to the device at this IP.
+    WakeDevice(String),
+
+    /// Open a URL (System Settings panes use `x-apple.systempreferences:`).
+    OpenUrl(String),
+}
+
+#[derive(Default)]
+pub struct SpeedState {
+    pub running: bool,
+    pub error: Option<String>,
+    pub history: Vec<SpeedTestResult>,
+}
+
+#[derive(Default)]
+pub struct LatencyState {
+    pub targets: Vec<Target>,
+    pub points: Vec<LatencyPoint>,
+    pub stats: Vec<(String, LatencyStats)>,
+}
+
+/// LAN device screen state. The book is shared with the scan worker, which locks it only to merge.
+pub struct DeviceState {
+    pub book: Arc<Mutex<DeviceBook>>,
+    pub scanning: bool,
+    pub progress: Option<(String, Option<f64>)>,
+    pub error: Option<String>,
+    pub inspecting: HashSet<String>,
+    pub message: Option<String>,
+}
+
+impl DeviceState {
+    pub fn new(book: Arc<Mutex<DeviceBook>>) -> Self {
+        Self {
+            book,
+            scanning: false,
+            progress: None,
+            error: None,
+            inspecting: HashSet::new(),
+            message: None,
+        }
+    }
+
+    pub fn book(&self) -> std::sync::MutexGuard<'_, DeviceBook> {
+        self.book.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// What only the window cares about: filters, selections and open disclosures.
+pub struct ViewState {
+    pub listeners_all: bool,
+    pub connection_filter: usize,
+    pub search: TextEdit,
+    pub expanded: HashSet<String>,
+    pub show_all_launch: bool,
+    pub event_minimum: Severity,
+    pub event_kind: Option<EventKind>,
+    pub unread_only: bool,
+    pub confirm_clear: bool,
+    pub events_message: Option<String>,
+    pub device_filter: usize,
+    pub show_offline: bool,
+    pub untrusted_only: bool,
+    pub device_search: TextEdit,
+    pub selected_device: Option<String>,
+    pub rename: TextEdit,
+    pub renaming: bool,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            listeners_all: false,
+            connection_filter: 0,
+            search: TextEdit::new(""),
+            expanded: HashSet::new(),
+            show_all_launch: false,
+            event_minimum: Severity::Info,
+            event_kind: None,
+            unread_only: false,
+            confirm_clear: false,
+            events_message: None,
+            device_filter: 0,
+            show_offline: false,
+            untrusted_only: false,
+            device_search: TextEdit::new(""),
+            selected_device: None,
+            rename: TextEdit::new(""),
+            renaming: false,
+        }
+    }
+}
+
+pub struct Ui {
+    pub section: Section,
+    sink: Option<Rc<dyn Fn(Command)>>,
+    pub version: String,
+
+    pub bandwidth: Option<BandwidthSnapshot>,
+    pub latency: LatencyState,
+    pub speed: SpeedState,
+    pub wifi: Option<WiFiInfo>,
+    pub wifi_history: Vec<WiFiPoint>,
+    pub apps: Option<Vec<ProcessTraffic>>,
+    pub info: Option<NetworkInfo>,
+    pub public_ip: Option<PublicIp>,
+
+    pub devices: DeviceState,
+
+    pub audit: Option<AuditReport>,
+    pub auditing: bool,
+    pub connections: Option<ConnectionsSnapshot>,
+    pub connections_enabled: bool,
+    pub log: EventLog,
+
+    pub view: ViewState,
+}
+
+impl Ui {
+    pub fn new(log: EventLog, book: Arc<Mutex<DeviceBook>>) -> Self {
+        Self {
+            section: Section::Dashboard,
+            sink: None,
+            version: String::new(),
+            bandwidth: None,
+            latency: LatencyState::default(),
+            speed: SpeedState::default(),
+            wifi: None,
+            wifi_history: Vec::new(),
+            apps: None,
+            info: None,
+            public_ip: None,
+            devices: DeviceState::new(book),
+            audit: None,
+            auditing: false,
+            connections: None,
+            connections_enabled: true,
+            log,
+            view: ViewState::default(),
+        }
+    }
+
+    pub fn set_sink(&mut self, sink: impl Fn(Command) + 'static) {
+        self.sink = Some(Rc::new(sink));
+    }
+
+    pub fn send(&self, command: Command) {
+        if let Some(sink) = &self.sink {
+            sink(command);
+        }
+    }
+
+    /// Logs `events` and returns the ones the user wants a notification for.
+    pub fn record_events(&mut self, events: Vec<SecurityEvent>) -> Vec<SecurityEvent> {
+        if events.is_empty() {
+            return Vec::new();
+        }
+        let recorded = self.log.push_all(events);
+        self.log.notifiable(&recorded)
+    }
+
+    /// Online devices the user hasn't marked as trusted.
+    pub fn untrusted_online(&self) -> usize {
+        self.devices.book().untrusted_online().len()
+    }
+
+    pub fn online_count(&self) -> usize {
+        self.devices.book().online_count()
+    }
+
+    pub fn last_scan(&self) -> Option<f64> {
+        self.devices.book().last_scan()
+    }
+
+    /// The text for the menu bar item: `⚠︎ ↓1.2M ↑340K`.
+    pub fn tray_title(&self) -> String {
+        use net4nalyzer_common::format::compact_byte_rate;
+        let (down, up) = self
+            .bandwidth
+            .as_ref()
+            .map_or((0.0, 0.0), |b| (b.current.download, b.current.upload));
+        let warn = if self.log.unacknowledged_serious() > 0 {
+            "⚠︎ "
+        } else {
+            ""
+        };
+        format!(
+            "{warn}↓{} ↑{}",
+            compact_byte_rate(down),
+            compact_byte_rate(up)
+        )
+    }
+}
+
+fn sidebar(s: &Ui, p: &Palette) -> El {
+    let unread = s.log.unacknowledged_serious();
+    let items = Section::ALL.iter().map(|&sec| {
+        let selected = s.section == sec;
+        let mut item = row()
+            .key(format!("nav-{}", sec.slug()))
+            .role("tab")
+            .label(sec.title())
+            .checked(selected)
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .fill(if selected {
+                p.selected
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .hover(p.hover)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut Ui| s.section = sec)
+            .child(rune::icon(icons::section(sec), 15.0).color(if selected {
+                p.accent
+            } else {
+                p.secondary
+            }))
+            .child(label(sec.title(), theme::BODY, p.text))
+            .child(spacer());
+        if sec == Section::Events && unread > 0 {
+            item = item.child(badge(unread.to_string(), p.bad, rune::Color::WHITE));
+        }
+        item
+    });
+    let (dot, status) = match &s.info {
+        Some(i) if i.is_connected => (p.good, format!("接続中 · {}", screens::connection_type(i))),
+        Some(_) => (p.bad, "オフライン".to_owned()),
+        None => (p.tertiary, "確認中…".to_owned()),
+    };
+    col()
+        .w(210.0)
+        .h_full()
+        .fill(p.sidebar)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.separator)
+        .pt(14.0)
+        .px(10.0)
+        .pb(12.0)
+        .gap(2.0)
+        .child(
+            label("Net4nalyzer", theme::HEADLINE, p.secondary)
+                .px(10.0)
+                .pb(8.0),
+        )
+        .children(items)
+        .child(spacer())
+        .child(
+            row()
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .child(rune::el().size(8.0, 8.0).radius(4.0).fill(dot))
+                .child(label(status, theme::CAPTION, p.secondary)),
+        )
+        .child(
+            label(s.version.clone(), theme::CAPTION, p.tertiary)
+                .px(10.0)
+                .pt(4.0),
+        )
+}
+
+pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
+    let p = Palette::new(cx);
+    let body = col()
+        .key(format!("page-{}", s.section.slug()))
+        .w_full()
+        .padding(20.0)
+        .gap(16.0)
+        .child(page_header(&p, s.section.title(), None))
+        .child(screens::view(s, &p));
+    row()
+        .w_full()
+        .h_full()
+        .fill(p.bg)
+        .child(sidebar(s, &p))
+        .child(
+            col()
+                .grow(1.0)
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(body.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0)),
+        )
+}
+
+/// The maker registered for a MAC address's OUI, when the registry is cached.
+pub fn vendor_of(mac: &str) -> Option<String> {
+    net4nalyzer_devices::oui::vendor(mac)
+}
+
+/// Asks where to save `contents` (a CSV) and writes it there; the outcome lands in `message`.
+pub fn save_csv(
+    tx: &mut rune::Tx,
+    file_name: String,
+    contents: String,
+    message: fn(&mut Ui) -> &mut Option<String>,
+) {
+    let options = rune::FileDialogOptions {
+        title: "CSV 書き出し".into(),
+        file_name: Some(file_name),
+        ..Default::default()
+    }
+    .filter("CSV", &["csv"]);
+    tx.save_file(options, move |s: &mut Ui, result, _| {
+        let note = match result {
+            Ok(Some(path)) => match std::fs::write(&path, contents.as_bytes()) {
+                Ok(()) => Some(format!("{} に書き出しました", path.display())),
+                Err(e) => Some(format!("書き出せませんでした: {e}")),
+            },
+            Ok(None) => None,
+            Err(e) => Some(format!("書き出せませんでした: {e}")),
+        };
+        *message(s) = note;
+    });
+}

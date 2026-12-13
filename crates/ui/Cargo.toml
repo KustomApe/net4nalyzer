@@ -1,0 +1,17 @@
+[package]
+name = "net4nalyzer-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+net4nalyzer-common.workspace = true
+net4nalyzer-traffic.workspace = true
+net4nalyzer-devices.workspace = true
+net4nalyzer-security.workspace = true
+rune.workspace = true

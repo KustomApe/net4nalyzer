@@ -1,0 +1,49 @@
+//! One module per sidebar section.
+
+mod connections;
+mod dashboard;
+mod devices;
+mod events;
+mod info;
+mod security;
+mod traffic;
+
+use net4nalyzer_traffic::info::{ConnectionType, NetworkInfo};
+use rune::El;
+
+use crate::theme::Palette;
+use crate::{Section, Ui};
+
+pub fn view(s: &Ui, p: &Palette) -> El {
+    match s.section {
+        Section::Dashboard => dashboard::view(s, p),
+        Section::Bandwidth => traffic::bandwidth(s, p),
+        Section::SpeedTest => traffic::speed_test(s, p),
+        Section::Latency => traffic::latency(s, p),
+        Section::WiFi => traffic::wifi(s, p),
+        Section::Apps => traffic::apps(s, p),
+        Section::Devices => devices::view(s, p),
+        Section::Security => security::view(s, p),
+        Section::Connections => connections::view(s, p),
+        Section::Events => events::view(s, p),
+        Section::Info => info::view(s, p),
+    }
+}
+
+pub fn connection_type(i: &NetworkInfo) -> &'static str {
+    match i.connection_type {
+        ConnectionType::Wired => "有線 LAN",
+        ConnectionType::WiFi => "Wi-Fi",
+        ConnectionType::Other => "その他",
+        ConnectionType::Disconnected => "未接続",
+    }
+}
+
+/// The router's display name: the latency crate labels it "Router".
+pub fn target_label(label: &str) -> String {
+    if label == net4nalyzer_traffic::latency::ROUTER_LABEL {
+        "ルーター".to_owned()
+    } else {
+        label.to_owned()
+    }
+}
