@@ -60,6 +60,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Nearby Wi-Fi networks, channel crowding and the recommended channel per band",
     ),
     (
+        "geoip ADDRESS...",
+        "Country, AS number and organisation of IP addresses (offline database, downloaded weekly)",
+    ),
+    (
         "routes [neighbors|vpn]",
         "The routing tables, the ARP/NDP neighbour tables, or VPNs and tunnels",
     ),
@@ -107,7 +111,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -158,6 +162,7 @@ pub fn run(args: &[String]) -> i32 {
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
+        "geoip" => geoip_cmd(rest, as_json),
         "routes" => routes_cmd(rest.first().copied(), as_json),
         "nat" => nat_cmd(as_json),
         "portmap" => portmap_cmd(as_json),
@@ -720,6 +725,39 @@ fn wifi_scan_cmd(as_json: bool) -> i32 {
             format!("channel {}", r.best.channel),
         );
         println!("    {}", r.reason());
+    }
+    0
+}
+
+fn geoip_cmd(addresses: &[&str], as_json: bool) -> i32 {
+    use net4nalyzer_security::geoip;
+    if addresses.is_empty() {
+        return fail("usage: net4nalyzer geoip ADDRESS...");
+    }
+    if !geoip::prepare() {
+        return fail("the IPtoASN database could not be downloaded");
+    }
+    let found: Vec<_> = addresses.iter().map(|a| (a, geoip::lookup(a))).collect();
+    if as_json {
+        json(&found
+            .iter()
+            .map(|(a, g)| serde_json::json!({"address": a, "asn": g.as_ref().map(|g| g.asn), "country": g.as_ref().map(|g| &g.country), "org": g.as_ref().map(|g| &g.org)}))
+            .collect::<Vec<_>>());
+        return 0;
+    }
+    for (a, g) in found {
+        row(
+            a,
+            match g {
+                Some(g) => format!(
+                    "{} ({}) · {}",
+                    g.country,
+                    geoip::country_name(&g.country),
+                    g.as_label()
+                ),
+                None => "not routed / private".into(),
+            },
+        );
     }
     0
 }

@@ -136,6 +136,8 @@ pub enum Command {
     RunAudit,
     ResetListenerBaseline,
     SetConnectionsEnabled(bool),
+    /// Replace the countries / ASes whose connections are logged.
+    SetGeoWatch(net4nalyzer_security::geoip::GeoWatch),
     ScanDevices,
     SetAutoRescan(bool),
     /// Port check, banners and pings for one device (by IP).
@@ -279,6 +281,8 @@ impl DeviceState {
 pub struct ViewState {
     pub listeners_all: bool,
     pub connection_filter: usize,
+    /// The country / AS watch list as typed.
+    pub geo_watch: TextEdit,
     pub search: TextEdit,
     pub expanded: HashSet<String>,
     pub show_all_launch: bool,
@@ -310,6 +314,7 @@ impl Default for ViewState {
         Self {
             listeners_all: false,
             connection_filter: 0,
+            geo_watch: TextEdit::new(net4nalyzer_security::geoip::GeoWatch::load().text()),
             search: TextEdit::new(""),
             expanded: HashSet::new(),
             show_all_launch: false,
@@ -368,6 +373,10 @@ pub struct Ui {
     pub auditing: bool,
     pub connections: Option<ConnectionsSnapshot>,
     pub connections_enabled: bool,
+    /// The GeoIP database is loaded; when it was downloaded (Unix seconds).
+    pub geo_ready: bool,
+    pub geo_updated: Option<f64>,
+    pub geo_watch: net4nalyzer_security::geoip::GeoWatch,
     pub log: EventLog,
 
     pub view: ViewState,
@@ -402,6 +411,9 @@ impl Ui {
             auditing: false,
             connections: None,
             connections_enabled: true,
+            geo_ready: false,
+            geo_updated: None,
+            geo_watch: net4nalyzer_security::geoip::GeoWatch::load(),
             log,
             view: ViewState::default(),
         }
