@@ -234,13 +234,18 @@ fn cell(c: &Column, content: El) -> El {
 }
 
 /// A header row followed by `rows`; each row is its cells in column order.
-pub fn table(p: &Palette, columns: &[Column], rows: Vec<Vec<El>>) -> El {
+/// A table's column titles and the line under them, for rows built with [`table_row`].
+pub fn table_header(p: &Palette, columns: &[Column]) -> El {
     let header = row().w_full().gap(10.0).px(8.0).pb(6.0).children(
         columns
             .iter()
             .map(|c| cell(c, label(c.title, theme::CAPTION, p.secondary).truncate())),
     );
-    let mut t = col().w_full().child(header).child(divider(p));
+    col().w_full().child(header).child(divider(p))
+}
+
+pub fn table(p: &Palette, columns: &[Column], rows: Vec<Vec<El>>) -> El {
+    let mut t = table_header(p, columns);
     if rows.is_empty() {
         t = t.child(row().px(8.0).py(10.0).child(label(
             "データはまだありません",

@@ -137,9 +137,56 @@ pub fn state() -> Ui {
     ui.geo_watch = net4nalyzer_security::geoip::GeoWatch::parse("RU, AS4134");
     ui.view.geo_watch = rune::TextEdit::new(ui.geo_watch.text());
     ui.view.connection_filter = 2;
+    // What inbound connections from the internet look like on the map: logged ones over the
+    // last days, and one open now.
+    let now = net4nalyzer_common::store::now();
+    for (i, (ip, port)) in [
+        ("168.126.63.1", 22),
+        ("168.126.63.2", 22),
+        ("200.221.11.100", 3389),
+        ("80.80.80.80", 5900),
+        ("41.0.0.1", 22),
+        ("196.200.160.1", 445),
+        ("45.33.32.156", 22),
+        ("1.0.0.1", 8080),
+        ("9.9.9.9", 22),
+        ("8.8.8.8", 22),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut e = net4nalyzer_security::events::SecurityEvent::new(
+            net4nalyzer_security::events::EventKind::Connection,
+            net4nalyzer_security::events::Severity::Critical,
+            "インターネット から着信",
+            format!("{ip}:50000 → sshd の {port} 番ポート"),
+        )
+        .with_key(format!("in|{ip}|{port}"), 0.0);
+        e.date = now - 3600.0 * (2 + i * 5) as f64;
+        ui.log.push_unsaved(e);
+    }
+    ui.public_ip = Some(net4nalyzer_traffic::info::fetch_public_ip());
     let mut watcher = ConnectionWatcher::new();
     if let Some(mut snap) = watcher.poll() {
         snap.new_events.clear();
+        snap.connections.insert(
+            0,
+            net4nalyzer_security::connections::NetConnection {
+                proto: "tcp4".into(),
+                local_address: "192.168.1.10".into(),
+                local_port: 22,
+                remote_address: "77.88.8.8".into(),
+                remote_port: 51234,
+                state: "Established".into(),
+                process: "sshd".into(),
+                pid: 1,
+                bytes_in: 4200.0,
+                bytes_out: 9100.0,
+                inbound: true,
+                signing: net4nalyzer_security::signing::SigningStatus::Apple,
+                path: None,
+            },
+        );
         let mut report = Auditor::new().run(&snap.listeners);
         report.new_events.clear();
         ui.audit = Some(report);

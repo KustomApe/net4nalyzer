@@ -5,6 +5,7 @@ mod dashboard;
 mod devices;
 mod dns;
 mod events;
+mod inbound_map;
 mod info;
 mod monitors;
 mod portmap;
@@ -41,6 +42,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::Devices => devices::view(s, p),
         Section::Security => security::view(s, p),
         Section::Connections => connections::view(s, p),
+        Section::InboundMap => inbound_map::view(s, p),
         Section::PortMap => portmap::view(s, p),
         Section::Routes => routes::view(s, p),
         Section::Monitors => monitors::view(s, p),

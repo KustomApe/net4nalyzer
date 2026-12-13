@@ -52,13 +52,14 @@ pub enum Section {
     Devices,
     Security,
     Connections,
+    InboundMap,
     PortMap,
     Events,
     Info,
 }
 
 impl Section {
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 19] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::Usage,
@@ -74,6 +75,7 @@ impl Section {
         Section::Devices,
         Section::Security,
         Section::Connections,
+        Section::InboundMap,
         Section::PortMap,
         Section::Events,
         Section::Info,
@@ -96,6 +98,7 @@ impl Section {
             Section::Devices => "LAN 内のデバイス",
             Section::Security => "セキュリティ診断",
             Section::Connections => "接続・待ち受け",
+            Section::InboundMap => "着信マップ",
             Section::PortMap => "ポート開放 (UPnP)",
             Section::Events => "セキュリティログ",
             Section::Info => "ネットワーク情報",
@@ -119,6 +122,7 @@ impl Section {
             Section::Devices => "devices",
             Section::Security => "security",
             Section::Connections => "connections",
+            Section::InboundMap => "map",
             Section::PortMap => "portmap",
             Section::Events => "events",
             Section::Info => "info",
@@ -323,6 +327,11 @@ impl DeviceState {
 pub struct ViewState {
     pub listeners_all: bool,
     pub connection_filter: usize,
+    /// Inbound map period: 0 now, 1 a day, 2 a week, 3 the whole log.
+    pub map_range: usize,
+    /// The country under the pointer on the inbound map, or the one clicked.
+    pub map_hover: Option<String>,
+    pub map_pinned: Option<String>,
     /// The country / AS watch list as typed.
     pub geo_watch: TextEdit,
     pub search: TextEdit,
@@ -356,6 +365,9 @@ impl Default for ViewState {
         Self {
             listeners_all: false,
             connection_filter: 0,
+            map_range: 1,
+            map_hover: None,
+            map_pinned: None,
             geo_watch: TextEdit::new(net4nalyzer_security::geoip::GeoWatch::load().text()),
             search: TextEdit::new(""),
             expanded: HashSet::new(),

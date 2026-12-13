@@ -164,6 +164,14 @@ icon!(
     )
 );
 icon!(
+    MAP,
+    "map",
+    concat!(
+        r#"<path d="M1.75 3.5 5.5 2l5 1.75 3.75-1.5v10.25L10.5 14l-5-1.75-3.75 1.5z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill="none"/>"#,
+        r#"<path d="M5.5 2v10.25M10.5 3.75V14" stroke="currentColor" stroke-width="1.3" fill="none"/>"#
+    )
+);
+icon!(
     ARROWS,
     "arrows",
     concat!(
@@ -187,6 +195,7 @@ pub fn section(s: Section) -> &'static Icon {
         Section::Devices => &DEVICES,
         Section::Security => &SHIELD,
         Section::Connections => &LINKS,
+        Section::InboundMap => &MAP,
         Section::PortMap => &DOOR,
         Section::Routes => &SPLIT,
         Section::Monitors => &BEACON,

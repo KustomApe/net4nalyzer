@@ -16,7 +16,7 @@ To check a screen without opening a window, render it headless. It uses one roun
 
 ```sh
 cargo run -- --snap out.png --scene security
-# scenes: dashboard, bandwidth, usage, speed, latency, uptime, monitors, trace, routes, dns, wifi, apps, devices, security, connections, portmap, events, info
+# scenes: dashboard, bandwidth, usage, speed, latency, uptime, monitors, trace, routes, dns, wifi, apps, devices, security, connections, map, portmap, events, info
 ```
 
 Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from your own data.
@@ -45,6 +45,7 @@ Put measurement and parsing in the backend crates with unit tests; keep rune out
 - `watch` and `metrics` (`src/export.rs`) reuse the synchronous samplers (`BandwidthSampler`, `LatencyMonitor`, `wifi::read`) and read the stored device book, security log and monitors; the metrics server is a tiny std `TcpListener` bound to 127.0.0.1 with a collector thread refreshing the body. Its port is named in `scope::common_name` so the security screens label it.
 - Rogue checks (`crates/traffic/src/rogue.rs`) bind UDP 68 with `SO_REUSEPORT` next to configd (no root needed) and pin the socket to the interface with `IP_BOUND_IF`; replies are matched by our own transaction id, so configd ignores them and we ignore its traffic.
 - Monitors (`crates/devices/src/monitor.rs`) check HTTP with `curl -w` (timing breakdown) and certificates with the same `openssl s_client` reader as the device inspector (`probe::server_certificate`, now with SNI and host names). The book is shared between the window and the worker behind a mutex, like the usage log.
+- The inbound map (`crates/security/src/inbound.rs`, `crates/ui/src/screens/inbound_map.rs`) joins inbound internet connections in the latest snapshot with the `in|ADDRESS|PORT` events in the security log and groups them by GeoIP country. The map is Natural Earth (public domain): 1:110m outlines plus 1:50m names and label points, packed by `scripts/worldmap.py` into `crates/security/data/world.bin` (about 48 KB) and drawn equirectangular, Antarctica cut off, with outlines triangulated once as `rune::Area`s.
 - GeoIP (`crates/security/src/geoip.rs`) loads IPtoASN's combined TSV into sorted `u128` ranges (IPv4 as v4-mapped IPv6), dropping unrouted ranges, and binary-searches them. GeoLite2 was not used because it needs a license key.
 - Routes (`crates/traffic/src/routes.rs`) parse `netstat -rn`, `arp -an`, `ndp -an`, `scutil --nc list` and `ifconfig`. The default route in use is the first unscoped (`I`-less) `default` entry. Tunnels with only link-local addresses are macOS's own and are not counted as VPNs.
 - NAT and IPv6 (`crates/traffic/src/nat.rs`): STUN Binding Requests from one UDP socket to several servers; differing mapped addresses mean symmetric NAT. Filtering is tested with CHANGE-REQUEST only when a server returns OTHER-ADDRESS. macOS `TCP_MAXSEG` excludes the 12-byte timestamp option, hence MSS + 52 (IPv4) / + 72 (IPv6) for the MTU.
