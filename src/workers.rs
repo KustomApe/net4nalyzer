@@ -12,8 +12,8 @@ use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
 use net4nalyzer_security::events::{EventKind, SecurityEvent, Severity};
 use net4nalyzer_traffic::{
-    apps, bandwidth::BandwidthSampler, info, latency::LatencyMonitor, speedtest,
-    traceroute::Tracer, wifi::WiFiMonitor,
+    apps, bandwidth::BandwidthSampler, dns, dns::RecordType, info, latency::LatencyMonitor,
+    speedtest, traceroute::Tracer, wifi::WiFiMonitor,
 };
 use net4nalyzer_ui::{Command, Ui};
 use rune::{AppHandle, Tray};
@@ -66,6 +66,13 @@ pub struct Workers {
     devices: Sender<DeviceJob>,
     speed_running: Arc<AtomicBool>,
     trace: Sender<Option<String>>,
+    dns: Sender<DnsJob>,
+}
+
+enum DnsJob {
+    Query(String, RecordType),
+    Compare,
+    Check,
 }
 
 enum DeviceJob {
@@ -263,6 +270,13 @@ impl Workers {
             thread::spawn(move || trace_worker(handle, trace_rx));
         }
 
+        // DNS: lookups and comparisons on request; the integrity check at start and every 30 min.
+        let (dns_tx, dns_rx) = mpsc::channel::<DnsJob>();
+        {
+            let handle = handle.clone();
+            thread::spawn(move || dns_worker(handle, dns_rx));
+        }
+
         Workers {
             handle,
             interface,
@@ -273,6 +287,7 @@ impl Workers {
             devices: devices_tx,
             speed_running: Arc::new(AtomicBool::new(false)),
             trace: trace_tx,
+            dns: dns_tx,
         }
     }
 
@@ -316,6 +331,15 @@ impl Workers {
             Command::StopTrace => {
                 let _ = self.trace.send(None);
             }
+            Command::DnsQuery(name, rtype) => {
+                let _ = self.dns.send(DnsJob::Query(name, rtype));
+            }
+            Command::DnsCompare => {
+                let _ = self.dns.send(DnsJob::Compare);
+            }
+            Command::DnsCheck => {
+                let _ = self.dns.send(DnsJob::Check);
+            }
             Command::OpenUrl(url) => {
                 thread::spawn(move || {
                     let _ = std::process::Command::new("/usr/bin/open")
@@ -351,6 +375,91 @@ impl Workers {
                 ui.speed.history = results;
             });
         });
+    }
+}
+
+const DNS_CHECK_EVERY: Duration = Duration::from_secs(1800);
+
+/// A DNS finding as a security-log event, logged at most once a day per resolver and kind.
+pub fn dns_event(f: &dns::Finding) -> SecurityEvent {
+    let kind = match f {
+        dns::Finding::NxRedirect { .. } => "nx",
+        dns::Finding::Rewritten { .. } => "rewrite",
+    };
+    let severity = if f.resolver().system {
+        Severity::Critical
+    } else {
+        Severity::Warning
+    };
+    SecurityEvent::new(EventKind::Dns, severity, f.title(), f.detail())
+        .with_key(format!("dns-{kind}-{}", f.resolver().address), 86_400.0)
+}
+
+fn dns_worker(handle: AppHandle<Ui>, jobs: Receiver<DnsJob>) {
+    {
+        let handle = handle.clone();
+        thread::spawn(move || {
+            let e = dns::encrypted_dns();
+            handle.update(move |ui, _| ui.dns.encrypted = Some(e));
+        });
+    }
+    let mut next_check = Instant::now();
+    loop {
+        let job = match jobs.recv_timeout(next_check.saturating_duration_since(Instant::now())) {
+            Ok(job) => job,
+            Err(RecvTimeoutError::Timeout) => DnsJob::Check,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let resolvers = dns::resolvers(&info::dns_servers());
+        match job {
+            DnsJob::Query(name, rtype) => {
+                let lookups: Vec<dns::Lookup> = thread::scope(|s| {
+                    let handles: Vec<_> = resolvers
+                        .iter()
+                        .map(|r| {
+                            let name = name.as_str();
+                            s.spawn(move || {
+                                let mut l = dns::query(
+                                    &r.address,
+                                    name,
+                                    rtype.code(),
+                                    Duration::from_secs(3),
+                                );
+                                l.server = format!("{} ({})", r.address, r.name);
+                                l
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                });
+                handle.update(move |ui, _| {
+                    ui.dns.querying = false;
+                    ui.dns.lookups = lookups;
+                });
+            }
+            DnsJob::Compare => {
+                let handle = handle.clone();
+                thread::spawn(move || {
+                    let scores = dns::compare(&resolvers, &dns::BENCH_NAMES, 3);
+                    handle.update(move |ui, _| {
+                        ui.dns.comparing = false;
+                        ui.dns.scores = scores;
+                    });
+                });
+            }
+            DnsJob::Check => {
+                next_check = Instant::now() + DNS_CHECK_EVERY;
+                handle.update(|ui, _| ui.dns.checking = true);
+                let findings = dns::check_integrity(&resolvers);
+                let events = findings.iter().map(dns_event).collect();
+                handle.update(move |ui, _| {
+                    ui.dns.checking = false;
+                    ui.dns.findings = findings;
+                    ui.dns.checked_at = Some(net4nalyzer_common::store::now());
+                    record(ui, events);
+                });
+            }
+        }
     }
 }
 

@@ -9,7 +9,7 @@ use net4nalyzer_security::audit::{Auditor, Group, Status};
 use net4nalyzer_security::connections::ConnectionWatcher;
 use net4nalyzer_security::events::EventLog;
 use net4nalyzer_traffic::{
-    apps, bandwidth::BandwidthSampler, info, latency, speedtest, traceroute, wifi,
+    apps, bandwidth::BandwidthSampler, dns, info, latency, speedtest, traceroute, wifi,
 };
 
 pub const COMMANDS: &[(&str, &str)] = &[
@@ -28,6 +28,18 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "trace HOST [ROUNDS]",
         "Loss and round-trip time per hop on the path to HOST (MTR-style, default 10 rounds)",
+    ),
+    (
+        "dns NAME [TYPE] [@SERVER]",
+        "Look NAME up on the system and public resolvers (A, AAAA, CNAME, MX, TXT, NS)",
+    ),
+    (
+        "dns-compare",
+        "Time the system and public DNS resolvers (median and p95)",
+    ),
+    (
+        "dns-check",
+        "Check the resolvers for redirected or rewritten answers, and encrypted DNS",
     ),
     (
         "speedtest",
@@ -70,7 +82,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, trace, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -107,6 +119,12 @@ pub fn run(args: &[String]) -> i32 {
             ),
             None => fail("usage: net4nalyzer trace HOST [ROUNDS]"),
         },
+        "dns" => match rest.first() {
+            Some(name) => dns_cmd(name, &rest[1..], as_json),
+            None => fail("usage: net4nalyzer dns NAME [TYPE] [@SERVER]"),
+        },
+        "dns-compare" => dns_compare(as_json),
+        "dns-check" => dns_check(as_json),
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "apps" => apps_cmd(),
@@ -346,6 +364,134 @@ fn trace(host: &str, rounds: usize, as_json: bool) -> i32 {
         println!("\nThe destination did not answer; hops past the last reply are left out.");
     }
     0
+}
+
+fn dns_cmd(name: &str, rest: &[&str], as_json: bool) -> i32 {
+    let mut rtype = dns::RecordType::A;
+    let mut servers: Vec<dns::Resolver> = Vec::new();
+    for a in rest {
+        if let Some(server) = a.strip_prefix('@') {
+            servers.push(dns::Resolver::new(server, server, false));
+        } else if let Some(t) = dns::RecordType::parse(a) {
+            rtype = t;
+        } else {
+            return fail(&format!("unknown record type or server: {a}"));
+        }
+    }
+    if servers.is_empty() {
+        servers = dns::resolvers(&info::dns_servers());
+    }
+    let lookups: Vec<dns::Lookup> = std::thread::scope(|s| {
+        let handles: Vec<_> = servers
+            .iter()
+            .map(|r| {
+                s.spawn(move || dns::query(&r.address, name, rtype.code(), Duration::from_secs(3)))
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    if as_json {
+        json(&lookups);
+        return i32::from(!lookups.iter().any(dns::Lookup::ok));
+    }
+    for (r, l) in servers.iter().zip(&lookups) {
+        println!(
+            "{} ({})  {}  {}",
+            r.address,
+            if r.system { "system" } else { &r.name },
+            l.status(),
+            format::ms(l.time)
+        );
+        for rec in l.response.iter().flat_map(|m| &m.answers) {
+            println!(
+                "  {:<40} {:>7}  {:<6} {}",
+                rec.name,
+                rec.ttl,
+                rec.type_name(),
+                rec.data
+            );
+        }
+    }
+    for (addrs, who) in dns::differences(&lookups) {
+        println!(
+            "\nDiffering answer from {}: {}",
+            who.join(", "),
+            addrs.join(", ")
+        );
+    }
+    i32::from(!lookups.iter().any(dns::Lookup::ok))
+}
+
+fn dns_compare(as_json: bool) -> i32 {
+    let resolvers = dns::resolvers(&info::dns_servers());
+    if !as_json {
+        eprintln!("Timing {} resolvers…", resolvers.len());
+    }
+    let mut scores = dns::compare(&resolvers, &dns::BENCH_NAMES, 3);
+    scores.sort_by(|a, b| {
+        a.median()
+            .unwrap_or(f64::MAX)
+            .total_cmp(&b.median().unwrap_or(f64::MAX))
+    });
+    if as_json {
+        json(&scores
+            .iter()
+            .map(|s| serde_json::json!({"name": s.resolver.name, "address": s.resolver.address, "system": s.resolver.system, "median_ms": s.median(), "p95_ms": s.p95(), "failures": s.failures}))
+            .collect::<Vec<_>>());
+        return 0;
+    }
+    println!(
+        "{:<12} {:<28} {:>9} {:>9} {:>6}",
+        "resolver", "address", "median", "p95", "fail"
+    );
+    for s in &scores {
+        println!(
+            "{:<12} {:<28} {:>9} {:>9} {:>6}",
+            if s.resolver.system {
+                "system"
+            } else {
+                &s.resolver.name
+            },
+            s.resolver.address,
+            format::ms(s.median()),
+            format::ms(s.p95()),
+            s.failures
+        );
+    }
+    0
+}
+
+fn dns_check(as_json: bool) -> i32 {
+    let resolvers = dns::resolvers(&info::dns_servers());
+    let findings = dns::check_integrity(&resolvers);
+    let encrypted = dns::encrypted_dns();
+    if as_json {
+        json(&serde_json::json!({
+            "findings": findings.iter().map(|f| serde_json::json!({"resolver": f.resolver().address, "title": f.title(), "detail": f.detail()})).collect::<Vec<_>>(),
+            "encrypted_dns_profile": encrypted.profile,
+            "profiles": encrypted.profiles,
+        }));
+        return i32::from(!findings.is_empty());
+    }
+    row(
+        "Encrypted DNS",
+        if encrypted.profile {
+            format!("on (profile: {})", encrypted.profiles.join(", "))
+        } else {
+            "no configuration profile".into()
+        },
+    );
+    if findings.is_empty() {
+        println!(
+            "No redirected or rewritten answers from {} resolvers.",
+            resolvers.len()
+        );
+        return 0;
+    }
+    for f in &findings {
+        println!("! {}\n  {}", f.title(), f.detail());
+    }
+    1
 }
 
 fn speed() -> i32 {

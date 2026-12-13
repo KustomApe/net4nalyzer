@@ -11,6 +11,7 @@
 | 速度テスト | macOS 標準の `networkQuality` で計測。下り・上り、待機時の往復時間 (RTT)、応答性 (RPM)、履歴グラフ |
 | 遅延 (Ping) | ルーター・1.1.1.1・8.8.8.8 に 2 秒ごとに ping。平均・最小・最大・ジッター・パケットロス |
 | 経路 (トレース) | 宛先を入力して開始すると、経路上のルーターに 1 秒ごとに ICMP を送り、ホップごとの IP・逆引き名・ロス・最新/平均/最小/最大の応答時間・ゆらぎ (標準偏差) を更新し続けます。応答しないホップは `*`。ロスは黄・50% 以上と遅延の急増は赤 |
+| DNS 診断 | 名前とレコード種別を選んで、この Mac の DNS サーバーと 1.1.1.1・8.8.8.8・9.9.9.9・208.67.222.222 に同時に問い合わせ、結果 (NOERROR・NXDOMAIN など)・応答時間・TTL・応答を並べます。サーバー間で応答が違えば表示します (CDN では普通のことです)。「比較を実行」でよく使われる 8 個の名前の応答時間の中央値と 95 パーセンタイルを比べます。起動時と 30 分ごとに、存在しない名前にアドレスが返らないか、one.one.one.one・dns.google の応答が書き換えられていないかを確認し、見つかればセキュリティログに記録します (システムの DNS なら重大度「警告」)。構成プロファイルによる暗号化 DNS (DoH / DoT) の有無も表示します |
 | Wi-Fi | 信号強度 (RSSI)、ノイズ、SN 比、リンク速度、チャンネル、周波数帯、規格、信号の推移 |
 | アプリ別通信 | `nettop` によるプロセスごとのリアルタイム通信量 |
 | LAN 内のデバイス | ネットワーク内の機器の一覧と詳しい調査 ([下記](#lan-内のデバイス)) |
@@ -54,6 +55,9 @@ net4nalyzer info            接続・アドレス・DNS・DHCP リース・グ�
 net4nalyzer bandwidth [秒]  現在の下り・上り速度 (既定 10 秒)
 net4nalyzer ping [ホスト…]  ルーター・1.1.1.1・8.8.8.8 (またはホスト) への遅延
 net4nalyzer trace ホスト [回数]  ホップごとのロスと遅延 (MTR 風、既定 10 回)
+net4nalyzer dns 名前 [種別] [@サーバー]  名前解決をシステムと公開 DNS で比べる
+net4nalyzer dns-compare     DNS サーバーの速度比較 (中央値・p95)
+net4nalyzer dns-check       DNS のリダイレクト・書き換えと暗号化 DNS の確認 (見つかれば終了コード 1)
 net4nalyzer speedtest       networkQuality による速度・応答性の計測 (約 20 秒)
 net4nalyzer wifi            SSID・信号・ノイズ・チャンネル・規格
 net4nalyzer apps            プロセスごとの通信量
@@ -65,7 +69,7 @@ net4nalyzer connections     外部に公開中のポートと外部からの着�
 net4nalyzer events [N]      セキュリティログ
 ```
 
-`info`・`trace`・`wifi`・`scan`・`audit`・`connections`・`events` などは `--json` で機械可読な出力になります。
+`info`・`trace`・`dns`・`wifi`・`scan`・`audit`・`connections`・`events` などは `--json` で機械可読な出力になります。
 
 ## 許可とデータ
 

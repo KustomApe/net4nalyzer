@@ -21,6 +21,7 @@ use net4nalyzer_security::connections::ConnectionsSnapshot;
 use net4nalyzer_security::events::{EventKind, EventLog, SecurityEvent, Severity};
 use net4nalyzer_traffic::apps::ProcessTraffic;
 use net4nalyzer_traffic::bandwidth::BandwidthSnapshot;
+use net4nalyzer_traffic::dns::{EncryptedDns, Finding, Lookup, RecordType, ResolverScore};
 use net4nalyzer_traffic::info::{NetworkInfo, PublicIp};
 use net4nalyzer_traffic::latency::{LatencyPoint, LatencyStats, Target};
 use net4nalyzer_traffic::speedtest::SpeedTestResult;
@@ -37,6 +38,7 @@ pub enum Section {
     SpeedTest,
     Latency,
     Trace,
+    Dns,
     WiFi,
     Apps,
     Devices,
@@ -47,12 +49,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 13] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::SpeedTest,
         Section::Latency,
         Section::Trace,
+        Section::Dns,
         Section::WiFi,
         Section::Apps,
         Section::Devices,
@@ -69,6 +72,7 @@ impl Section {
             Section::SpeedTest => "速度テスト",
             Section::Latency => "遅延 (Ping)",
             Section::Trace => "経路 (トレース)",
+            Section::Dns => "DNS 診断",
             Section::WiFi => "Wi-Fi",
             Section::Apps => "アプリ別通信",
             Section::Devices => "LAN 内のデバイス",
@@ -86,6 +90,7 @@ impl Section {
             Section::SpeedTest => "speedtest",
             Section::Latency => "latency",
             Section::Trace => "trace",
+            Section::Dns => "dns",
             Section::WiFi => "wifi",
             Section::Apps => "apps",
             Section::Devices => "devices",
@@ -121,6 +126,12 @@ pub enum Command {
     /// Start tracing the path to a host (replacing any running trace).
     StartTrace(String),
     StopTrace,
+    /// Look a name up on the system's and the public resolvers.
+    DnsQuery(String, RecordType),
+    /// Time the resolvers against each other.
+    DnsCompare,
+    /// Check the resolvers for redirected or rewritten answers.
+    DnsCheck,
 
     /// Open a URL (System Settings panes use `x-apple.systempreferences:`).
     OpenUrl(String),
@@ -146,6 +157,20 @@ pub struct TraceState {
     pub trace: Option<Trace>,
     pub running: bool,
     pub error: Option<String>,
+}
+
+/// The DNS screen: the last lookup on every resolver, the speed comparison and the checks.
+#[derive(Default)]
+pub struct DnsState {
+    pub querying: bool,
+    pub lookups: Vec<Lookup>,
+    pub comparing: bool,
+    pub scores: Vec<ResolverScore>,
+    pub checking: bool,
+    pub findings: Vec<Finding>,
+    /// When the resolvers were last checked (Unix seconds).
+    pub checked_at: Option<f64>,
+    pub encrypted: Option<EncryptedDns>,
 }
 
 /// LAN device screen state. The book is shared with the scan worker, which locks it only to merge.
@@ -195,6 +220,8 @@ pub struct ViewState {
     pub rename: TextEdit,
     pub renaming: bool,
     pub trace_host: TextEdit,
+    pub dns_name: TextEdit,
+    pub dns_type: RecordType,
 }
 
 impl Default for ViewState {
@@ -218,6 +245,8 @@ impl Default for ViewState {
             rename: TextEdit::new(""),
             renaming: false,
             trace_host: TextEdit::new("1.1.1.1"),
+            dns_name: TextEdit::new("www.apple.com"),
+            dns_type: RecordType::A,
         }
     }
 }
@@ -230,6 +259,7 @@ pub struct Ui {
     pub bandwidth: Option<BandwidthSnapshot>,
     pub latency: LatencyState,
     pub trace: TraceState,
+    pub dns: DnsState,
     pub speed: SpeedState,
     pub wifi: Option<WiFiInfo>,
     pub wifi_history: Vec<WiFiPoint>,
@@ -257,6 +287,7 @@ impl Ui {
             bandwidth: None,
             latency: LatencyState::default(),
             trace: TraceState::default(),
+            dns: DnsState::default(),
             speed: SpeedState::default(),
             wifi: None,
             wifi_history: Vec::new(),

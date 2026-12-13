@@ -57,6 +57,14 @@ icon!(
     )
 );
 icon!(
+    SIGNPOST,
+    "signpost",
+    concat!(
+        r#"<path d="M8 1.75v12.5M5.5 14.25h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>"#,
+        r#"<path d="M3 3.25h8.25l1.75 1.75-1.75 1.75H3ZM13 7.75H4.75L3 9.5l1.75 1.75H13Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill="none"/>"#
+    )
+);
+icon!(
     WIFI,
     "wifi",
     concat!(
@@ -132,6 +140,7 @@ pub fn section(s: Section) -> &'static Icon {
         Section::SpeedTest => &SPEED,
         Section::Latency => &TIMER,
         Section::Trace => &ROUTE,
+        Section::Dns => &SIGNPOST,
         Section::WiFi => &WIFI,
         Section::Apps => &APPS,
         Section::Devices => &DEVICES,
