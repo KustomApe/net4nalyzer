@@ -72,6 +72,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "The routing tables, the ARP/NDP neighbour tables, or VPNs and tunnels",
     ),
     (
+        "watch [bandwidth|ping|wifi] [--interval S] [--count N]",
+        "Measure at an interval and print a line each time (JSON Lines with --json)",
+    ),
+    (
+        "metrics [--serve] [--port N]",
+        "Prometheus metrics; --serve answers GET /metrics on 127.0.0.1 (default port 9877)",
+    ),
+    (
         "lan-check",
         "Rogue DHCP servers, router advertisements from new routers, and captive portals",
     ),
@@ -146,6 +154,8 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         "info" => info_cmd(as_json),
+        "watch" => crate::export::watch(rest, as_json),
+        "metrics" => crate::export::metrics(rest),
         "bandwidth" => bandwidth(rest.first().and_then(|s| s.parse().ok()).unwrap_or(10)),
         "ping" => ping(rest),
         "usage" => usage_cmd(as_json),
