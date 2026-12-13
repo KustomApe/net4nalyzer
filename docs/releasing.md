@@ -22,6 +22,15 @@ Releases are signed ad hoc. The cask removes the quarantine flag on install; a Z
 
 To enable it in the release workflow, create a fine-grained token with **Contents: read and write** on the tap only and store it as the secret `TAP_TOKEN` in this repository.
 
-Users then install with `brew install --cask KustomApe/tap/net4nalyzer` (or `brew install KustomApe/tap/net4nalyzer` to build from source) and update with `brew upgrade`.
+Users then install with:
 
-While this repository is private, the cask can't download the release ZIP, because Homebrew downloads without credentials. The formula clones over HTTPS, so it works only after `gh auth setup-git` (or another credential helper) gives git access. Making the repository and the tap public removes both limits.
+```sh
+brew tap kustomape/tap
+brew trust kustomape/tap                            # Homebrew 7 loads non-official taps only once trusted
+brew install --cask net4nalyzer                     # the prebuilt app
+brew install --formula kustomape/tap/net4nalyzer    # or a source build
+```
+
+and update with `brew upgrade`. The cask and the formula share a name, so `--formula` keeps Homebrew from asking which one is meant.
+
+The cask downloads the release ZIP and the formula clones the tag without credentials, so both this repository and the tap must stay public.

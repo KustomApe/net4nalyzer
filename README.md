@@ -28,9 +28,13 @@
 ## インストール
 
 ```sh
-brew install --cask KustomApe/tap/net4nalyzer      # ビルド済みの .app (net4nalyzer コマンドも入ります)
-brew install KustomApe/tap/net4nalyzer             # またはソースからビルド
+brew tap kustomape/tap
+brew trust kustomape/tap
+brew install --cask net4nalyzer                    # ビルド済みの .app (net4nalyzer コマンドも入ります)
+brew install --formula kustomape/tap/net4nalyzer   # またはソースからビルド
 ```
+
+Homebrew 7 以降は公式以外の tap を `brew trust` で信頼するまで読み込みません。更新は `brew upgrade` です。
 
 Apple silicon の Mac (macOS 14 Sonoma 以降) が必要です。[最新リリース](https://github.com/KustomApe/net4nalyzer/releases/latest)の ZIP からも入れられます。
 
