@@ -11,6 +11,7 @@ mod trace;
 mod traffic;
 mod uptime;
 mod usage;
+mod wifi_scan;
 
 use net4nalyzer_traffic::info::{ConnectionType, NetworkInfo};
 use rune::El;
@@ -28,7 +29,11 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::Uptime => uptime::view(s, p),
         Section::Trace => trace::view(s, p),
         Section::Dns => dns::view(s, p),
-        Section::WiFi => traffic::wifi(s, p),
+        Section::WiFi => rune::col()
+            .w_full()
+            .gap(16.0)
+            .child(traffic::wifi(s, p))
+            .child(wifi_scan::view(s, p)),
         Section::Apps => traffic::apps(s, p),
         Section::Devices => devices::view(s, p),
         Section::Security => security::view(s, p),

@@ -25,6 +25,7 @@ use net4nalyzer_traffic::{
     usage::{self, UsageLog},
     wifi,
     wifi::WiFiMonitor,
+    wifi_scan,
 };
 use net4nalyzer_ui::{Command, Ui};
 use rune::{AppHandle, Tray};
@@ -403,6 +404,23 @@ impl Workers {
             }
             Command::WakeDevice(ip) => {
                 let _ = self.devices.send(DeviceJob::Wake(ip));
+            }
+            Command::ScanWiFi => {
+                let handle = self.handle.clone();
+                thread::spawn(move || {
+                    let result = wifi_scan::scan();
+                    handle.update(move |ui, _| {
+                        ui.wifi_scan.scanning = false;
+                        ui.wifi_scan.at = Some(store::now());
+                        match result {
+                            Ok(list) => {
+                                ui.wifi_scan.networks = Some(list);
+                                ui.wifi_scan.error = None;
+                            }
+                            Err(e) => ui.wifi_scan.error = Some(e),
+                        }
+                    });
+                });
             }
             Command::StartTrace(host) => {
                 let _ = self.trace.send(Some(host));

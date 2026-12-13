@@ -13,6 +13,8 @@
 //!   [`speedtest::SpeedTestHistory`] (`speedtests.json`).
 //! - [`wifi`]: [`wifi::read`] (CoreWLAN, `None` when not associated), [`wifi::interface_name`] and
 //!   [`wifi::WiFiMonitor`] (signal/noise history).
+//! - [`wifi_scan`]: [`wifi_scan::scan`] lists nearby networks; [`wifi_scan::loads`] and
+//!   [`wifi_scan::recommend`] work out channel crowding and the quietest channel per band.
 //! - [`apps`]: [`apps::sample`] runs `nettop` for per-process throughput; [`apps::parse_nettop`] is the parser.
 //! - [`info`]: [`info::read`] (addresses, gateway, DNS, MAC, MTU, connection type, attached networks,
 //!   DHCP/IPv6 configs, Wi-Fi) and [`info::fetch_public_ip`] (ipify.org via curl, slow).
@@ -38,6 +40,7 @@ pub mod speedtest;
 pub mod traceroute;
 pub mod usage;
 pub mod wifi;
+pub mod wifi_scan;
 
 #[cfg(test)]
 pub(crate) mod testutil {
