@@ -16,7 +16,7 @@ To check a screen without opening a window, render it headless. It uses one roun
 
 ```sh
 cargo run -- --snap out.png --scene security
-# scenes: dashboard, bandwidth, usage, speed, latency, uptime, trace, routes, dns, wifi, apps, devices, security, connections, portmap, events, info
+# scenes: dashboard, bandwidth, usage, speed, latency, uptime, trace, routes, dns, wifi, apps, devices, security, connections, map, portmap, events, info
 ```
 
 Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from your own data.
@@ -42,6 +42,7 @@ Put measurement and parsing in the backend crates with unit tests; keep rune out
 - "All" in the bandwidth view adds up the `en*` interfaces only; VPN and other tunnels are left out to avoid double counting.
 - DHCP and IPv6 details come from `ipconfig getsummary`. Router advertisements carry the router's real MAC, so its vendor is known even when ARP is hidden.
 - Connections come from `nettop`, which, unlike `lsof`, sees root and other users' processes. macOS keeps sshd's authentication messages private, so SSH connection counts are estimated from sshd processes.
+- The inbound map (`crates/security/src/inbound.rs`, `crates/ui/src/screens/inbound_map.rs`) joins inbound internet connections in the latest snapshot with the `in|ADDRESS|PORT` events in the security log and groups them by GeoIP country. The map is Natural Earth (public domain): 1:110m outlines plus 1:50m names and label points, packed by `scripts/worldmap.py` into `crates/security/data/world.bin` (about 48 KB) and drawn equirectangular, Antarctica cut off, with outlines triangulated once as `rune::Area`s.
 - GeoIP (`crates/security/src/geoip.rs`) loads IPtoASN's combined TSV into sorted `u128` ranges (IPv4 as v4-mapped IPv6), dropping unrouted ranges, and binary-searches them. GeoLite2 was not used because it needs a license key.
 - Routes (`crates/traffic/src/routes.rs`) parse `netstat -rn`, `arp -an`, `ndp -an`, `scutil --nc list` and `ifconfig`. The default route in use is the first unscoped (`I`-less) `default` entry. Tunnels with only link-local addresses are macOS's own and are not counted as VPNs.
 - NAT and IPv6 (`crates/traffic/src/nat.rs`): STUN Binding Requests from one UDP socket to several servers; differing mapped addresses mean symmetric NAT. Filtering is tested with CHANGE-REQUEST only when a server returns OTHER-ADDRESS. macOS `TCP_MAXSEG` excludes the 12-byte timestamp option, hence MSS + 52 (IPv4) / + 72 (IPv6) for the MTU.

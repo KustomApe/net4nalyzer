@@ -263,7 +263,12 @@ pub fn country_name(code: &str) -> String {
         "PA" => "パナマ",
         "EU" => "ヨーロッパ",
         "" => return "不明".to_owned(),
-        other => return other.to_owned(),
+        other => {
+            return crate::worldmap::country(other)
+                .map(|c| c.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| other.to_owned());
+        }
     };
     name.to_owned()
 }

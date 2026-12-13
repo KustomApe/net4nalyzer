@@ -243,6 +243,11 @@ impl EventLog {
         recorded
     }
 
+    /// [`push`](Self::push) without saving, for headless previews' sample events.
+    pub fn push_unsaved(&mut self, event: SecurityEvent) -> Option<SecurityEvent> {
+        self.insert(event)
+    }
+
     fn insert(&mut self, mut event: SecurityEvent) -> Option<SecurityEvent> {
         if let Some(key) = &event.key {
             let last = self.last_by_key.get(key).copied().or_else(|| {

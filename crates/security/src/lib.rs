@@ -7,6 +7,8 @@
 //! * [`connections`]: [`connections::ConnectionWatcher`] polls `nettop`.
 //! * [`events`]: [`events::EventLog`] stores [`events::SecurityEvent`]s.
 //! * [`geoip`]: offline IP → AS / organisation / country, and the country/AS watch list.
+//! * [`inbound`]: inbound internet connections, now and logged, by country.
+//! * [`worldmap`]: built-in country outlines, Japanese names and label points.
 //! * [`signing`]: [`signing::SigningStatus`] lookup through `codesign`.
 //! * [`scope`]: address scope and well-known port names.
 
@@ -14,8 +16,10 @@ pub mod audit;
 pub mod connections;
 pub mod events;
 pub mod geoip;
+pub mod inbound;
 pub mod scope;
 pub mod signing;
+pub mod worldmap;
 
 #[cfg(test)]
 pub(crate) mod testutil {
