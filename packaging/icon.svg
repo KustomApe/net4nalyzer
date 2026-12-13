@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs><filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity=".35"/></filter>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3A3B40"/><stop offset="1" stop-color="#16171A"/></linearGradient>
+<linearGradient id="sw" x1="757" y1="306" x2="560" y2="200" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#5FF5C8" stop-opacity=".5"/><stop offset="1" stop-color="#5FF5C8" stop-opacity="0"/></linearGradient>
+</defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#sh)"/>
+<g fill="none" stroke="#D6D7DC" stroke-opacity=".28" stroke-width="10">
+<circle cx="512" cy="512" r="110"/><circle cx="512" cy="512" r="215"/><circle cx="512" cy="512" r="320"/>
+<path d="M512 192V832M192 512H832"/></g>
+<path d="M512 512L512 192A320 320 0 0 1 757.1 306.3Z" fill="url(#sw)"/>
+<path d="M512 512L757.1 306.3" stroke="#5FF5C8" stroke-width="16" stroke-linecap="round"/>
+<circle cx="512" cy="512" r="22" fill="#5FF5C8"/>
+<circle cx="668" cy="352" r="30" fill="#5FF5C8"/>
+<circle cx="372" cy="620" r="24" fill="#C9CBD1" fill-opacity=".6"/>
+<circle cx="618" cy="660" r="24" fill="#C9CBD1" fill-opacity=".6"/>
+<circle cx="404" cy="372" r="28" fill="#FF9F43"/>
+</svg>
