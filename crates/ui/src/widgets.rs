@@ -442,6 +442,92 @@ pub fn bar_chart(
         .child(plot.grow(1.0).h_full())
 }
 
+/// Bars of two stacked parts (download under upload), each with a label under it; only every
+/// `label_every`-th label is shown so they don't collide.
+pub fn stacked_bars(
+    p: &Palette,
+    bars: Vec<(String, f64, f64)>,
+    colors: (Color, Color),
+    fmt: fn(f64) -> String,
+    height: f32,
+    label_every: usize,
+) -> El {
+    let max = bars.iter().map(|b| b.1 + b.2).fold(1.0, f64::max) * 1.1;
+    let grid = p.grid;
+    let values: Vec<(f64, f64)> = bars.iter().map(|b| (b.1, b.2)).collect();
+    let plot = canvas_with(move |[w, h], _| {
+        let mut shape = Shape::new();
+        for frac in [0.0f32, 0.5, 1.0] {
+            let y = 1.0 + frac * (h - 2.0);
+            shape = shape.line([0.0, y], [w, y], 1.0, LineCap::Butt, grid);
+        }
+        let n = values.len().max(1) as f32;
+        let slot = w / n;
+        let bw = (slot * 0.7).clamp(2.0, 36.0);
+        for (i, (a, b)) in values.iter().enumerate() {
+            let x = i as f32 * slot + (slot - bw) / 2.0;
+            let ha = (*a / max) as f32 * (h - 2.0);
+            let hb = (*b / max) as f32 * (h - 2.0);
+            if ha > 0.0 {
+                shape = shape.rect([x, h - 1.0 - ha, bw, ha], colors.0);
+            }
+            if hb > 0.0 {
+                shape = shape.rect([x, h - 1.0 - ha - hb, bw, hb], colors.1);
+            }
+        }
+        shape
+    });
+    let every = label_every.max(1);
+    let labels = row()
+        .w_full()
+        .children(bars.iter().enumerate().map(|(i, b)| {
+            let l = if i % every == 0 {
+                b.0.clone()
+            } else {
+                String::new()
+            };
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_center()
+                .child(label(l, theme::CAPTION, p.tertiary))
+        }));
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .h(height)
+                .gap(6.0)
+                .child(col().w(64.0).h_full().items_end().children([
+                    label(fmt(max), theme::CAPTION, p.tertiary),
+                    spacer(),
+                    label(fmt(max / 2.0), theme::CAPTION, p.tertiary),
+                    spacer(),
+                    label("0", theme::CAPTION, p.tertiary),
+                ]))
+                .child(plot.grow(1.0).h_full()),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(rune::el().w(64.0))
+                .child(labels.grow(1.0)),
+        )
+}
+
+/// A horizontal meter filled to `fraction` (0…1).
+pub fn meter(p: &Palette, fraction: f64, tint: Color) -> El {
+    row().w_full().h(10.0).radius(5.0).fill(p.hover).child(
+        el().h_full()
+            .w_frac(fraction.clamp(0.0, 1.0) as f32)
+            .radius(5.0)
+            .fill(tint),
+    )
+}
+
 /// A 270° arc gauge filled to `fraction` (0…1), with the value in the middle.
 pub fn gauge(
     p: &Palette,

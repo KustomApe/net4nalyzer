@@ -13,7 +13,7 @@ use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
 use net4nalyzer_security::events::{EventKind, SecurityEvent, Severity};
 use net4nalyzer_traffic::{
-    apps,
+    apps, bandwidth,
     bandwidth::BandwidthSampler,
     connectivity::{Change, ConnectivityLog, Observation},
     dns,
@@ -22,6 +22,8 @@ use net4nalyzer_traffic::{
     latency::LatencyMonitor,
     speedtest,
     traceroute::Tracer,
+    usage::{self, UsageLog},
+    wifi,
     wifi::WiFiMonitor,
 };
 use net4nalyzer_ui::{Command, Ui};
@@ -106,6 +108,7 @@ impl Workers {
         handle: AppHandle<Ui>,
         book: Arc<Mutex<DeviceBook>>,
         connectivity: Arc<Mutex<ConnectivityLog>>,
+        usage: Arc<Mutex<UsageLog>>,
     ) -> Workers {
         let gateway: Arc<Mutex<Option<String>>> = Arc::default();
         let listeners: Arc<Mutex<Vec<Listener>>> = Arc::default();
@@ -124,6 +127,35 @@ impl Workers {
                     ui.bandwidth = Some(snap);
                     refresh_tray(ui);
                 });
+            });
+        }
+
+        // Data usage, every minute: counter differences into hourly and daily buckets.
+        {
+            let boot = usage::boot_time();
+            every(Duration::from_secs(60), move || {
+                let counters = bandwidth::read_counters();
+                let mut networks = std::collections::HashMap::new();
+                if let Some(w) = wifi::read()
+                    && let (Some(i), Some(ssid)) = (w.interface, w.ssid)
+                {
+                    networks.insert(i, ssid);
+                }
+                let level = usage.lock().unwrap_or_else(|e| e.into_inner()).record(
+                    store::now(),
+                    boot,
+                    &counters,
+                    &networks,
+                );
+                if let Some(level) = level {
+                    notify::post_text(
+                        &format!(
+                            "今月のデータ使用量が上限の {}% に達しました",
+                            level.percent()
+                        ),
+                        "Net4nalyzer の「通信量の履歴」で内訳を確認できます。",
+                    );
+                }
             });
         }
 

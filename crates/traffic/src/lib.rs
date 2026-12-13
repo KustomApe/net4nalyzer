@@ -22,6 +22,8 @@
 //!   [`dns::check_integrity`] (NXDOMAIN redirects, rewritten answers) and [`dns::encrypted_dns`].
 //! - [`traceroute`]: [`traceroute::Trace`] (`new`, `round`, `record`) probes every hop with
 //!   single-TTL ICMP traceroutes in parallel and keeps MTR-style per-hop statistics.
+//! - [`usage`]: [`usage::UsageLog`] adds up the counters per hour and day by interface and
+//!   network, survives restarts and reboots, and warns at 80% / 100% of a monthly cap (`usage.json`).
 //! - [`address`]: [`address::load`] / [`address::parse`] for DHCP lease and router-advertisement details
 //!   from `ipconfig getsummary`.
 
@@ -34,6 +36,7 @@ pub mod info;
 pub mod latency;
 pub mod speedtest;
 pub mod traceroute;
+pub mod usage;
 pub mod wifi;
 
 #[cfg(test)]

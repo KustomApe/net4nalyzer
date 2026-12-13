@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use net4nalyzer_devices::DeviceBook;
 use net4nalyzer_security::events::EventLog;
 use net4nalyzer_traffic::connectivity::ConnectivityLog;
+use net4nalyzer_traffic::usage::UsageLog;
 use net4nalyzer_ui::{Command, Section, Ui, view};
 use rune::{App, AppSpec, RunOptions, Tray, TrayEvent, TrayItem, TraySpec, WindowSpec};
 
@@ -28,6 +29,7 @@ fn main() {
         scenes: &[
             ("dashboard", |s: &mut Ui| s.section = Section::Dashboard),
             ("bandwidth", |s: &mut Ui| s.section = Section::Bandwidth),
+            ("usage", |s: &mut Ui| s.section = Section::Usage),
             ("speed", |s: &mut Ui| s.section = Section::SpeedTest),
             ("latency", |s: &mut Ui| s.section = Section::Latency),
             ("uptime", |s: &mut Ui| s.section = Section::Uptime),
@@ -54,17 +56,21 @@ fn main() {
     let handle = app.handle();
     let book = Arc::new(Mutex::new(DeviceBook::load()));
     let connectivity = Arc::new(Mutex::new(ConnectivityLog::load()));
+    let usage = Arc::new(Mutex::new(UsageLog::load()));
     let app = app.init({
         let handle = handle.clone();
         let book = book.clone();
         move || {
             let mut ui = Ui::new(EventLog::load(), book.clone());
             ui.connectivity = connectivity.clone();
+            ui.usage = usage.clone();
+            ui.load_plan_fields();
             ui.version = env!("CARGO_PKG_VERSION").to_owned();
             ui.speed.history = net4nalyzer_traffic::speedtest::SpeedTestHistory::load()
                 .results()
                 .to_vec();
-            let workers = workers::Workers::start(handle, book, connectivity.clone());
+            let workers =
+                workers::Workers::start(handle, book, connectivity.clone(), usage.clone());
             ui.set_sink(move |c: Command| workers.dispatch(c));
             ui
         }

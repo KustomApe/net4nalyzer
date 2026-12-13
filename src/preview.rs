@@ -16,6 +16,8 @@ use net4nalyzer_ui::Ui;
 
 pub fn state() -> Ui {
     let mut ui = Ui::new(EventLog::load(), Arc::new(Mutex::new(DeviceBook::load())));
+    ui.usage = Arc::new(Mutex::new(net4nalyzer_traffic::usage::UsageLog::load()));
+    ui.load_plan_fields();
     ui.connectivity = Arc::new(Mutex::new(
         net4nalyzer_traffic::connectivity::ConnectivityLog::load(),
     ));
