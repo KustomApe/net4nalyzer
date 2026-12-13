@@ -55,6 +55,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Download/upload capacity and responsiveness (networkQuality, ~20 s)",
     ),
     ("wifi", "SSID, signal, noise, channel and PHY mode"),
+    (
+        "wifi-scan",
+        "Nearby Wi-Fi networks, channel crowding and the recommended channel per band",
+    ),
     ("apps", "Per-process traffic right now"),
     ("scan", "Find devices on the local networks (~15 s)"),
     (
@@ -91,7 +95,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, wifi-scan, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -141,6 +145,7 @@ pub fn run(args: &[String]) -> i32 {
         "dns-check" => dns_check(as_json),
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
+        "wifi-scan" => wifi_scan_cmd(as_json),
         "apps" => apps_cmd(),
         "scan" => scan(as_json),
         "inspect" => match rest.first() {
@@ -644,6 +649,63 @@ fn wifi_cmd(as_json: bool) -> i32 {
     );
     row("PHY mode", opt(&w.phy_mode));
     row("Security", opt(&w.security));
+    0
+}
+
+fn wifi_scan_cmd(as_json: bool) -> i32 {
+    use net4nalyzer_traffic::wifi_scan::{self, Band};
+    let list = match wifi_scan::scan() {
+        Ok(l) => l,
+        Err(e) => return fail(&e),
+    };
+    let link = wifi::read();
+    let current = link.as_ref().and_then(|w| {
+        let band = match w.band.as_deref()? {
+            "2.4 GHz" => Band::Ghz2,
+            "5 GHz" => Band::Ghz5,
+            "6 GHz" => Band::Ghz6,
+            _ => return None,
+        };
+        Some((band, w.channel?))
+    });
+    let own = link.as_ref().and_then(|w| w.ssid.clone());
+    let recs = wifi_scan::recommend(&list, current, own.as_deref());
+    if as_json {
+        json(&serde_json::json!({
+            "networks": list,
+            "recommendations": recs.iter().map(|r| serde_json::json!({
+                "band": r.band.label(), "channel": r.best.channel, "current": r.current.as_ref().map(|c| c.channel),
+                "should_move": r.should_move(), "reason": r.reason(),
+            })).collect::<Vec<_>>(),
+        }));
+        return 0;
+    }
+    println!(
+        "{:<28} {:<18} {:>5} {:>4} {:<16} security",
+        "SSID", "BSSID", "dBm", "ch", "band"
+    );
+    for n in &list {
+        println!(
+            "{:<28} {:<18} {:>5} {:>4} {:<16} {}",
+            truncate(n.ssid.as_deref().unwrap_or("(hidden)"), 28),
+            n.bssid.as_deref().unwrap_or("—"),
+            n.rssi,
+            n.channel,
+            format!("{} {} MHz", n.band.label(), n.width_mhz),
+            n.security
+        );
+    }
+    if list.iter().all(|n| n.ssid.is_none()) {
+        println!("\nNames and BSSIDs need the Location Services permission.");
+    }
+    println!();
+    for r in &recs {
+        row(
+            &format!("Best {}", r.band.label()),
+            format!("channel {}", r.best.channel),
+        );
+        println!("    {}", r.reason());
+    }
     0
 }
 

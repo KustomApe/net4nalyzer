@@ -30,6 +30,7 @@ pub fn state() -> Ui {
     let mut sampler = BandwidthSampler::new();
     let mut wifi = WiFiMonitor::new();
     let apps = std::thread::spawn(apps::sample);
+    let scan = std::thread::spawn(net4nalyzer_traffic::wifi_scan::scan);
     let trace = std::thread::spawn(|| {
         let mut t = Tracer::new("1.1.1.1").ok()?;
         for _ in 0..3 {
@@ -66,6 +67,10 @@ pub fn state() -> Ui {
     ui.latency.stats = latency.stats();
     ui.apps = apps.join().ok().flatten();
     ui.info = Some(net);
+    if let Ok(Ok(list)) = scan.join() {
+        ui.wifi_scan.networks = Some(list);
+        ui.wifi_scan.at = Some(net4nalyzer_common::store::now());
+    }
     ui.trace.trace = trace.join().ok().flatten();
     if let Ok((lookups, scores, findings, encrypted)) = dns_state.join() {
         ui.dns.lookups = lookups;

@@ -29,6 +29,7 @@ use net4nalyzer_traffic::speedtest::SpeedTestResult;
 use net4nalyzer_traffic::traceroute::Trace;
 use net4nalyzer_traffic::usage::UsageLog;
 use net4nalyzer_traffic::wifi::{WiFiInfo, WiFiPoint};
+use net4nalyzer_traffic::wifi_scan::ScannedNetwork;
 use rune::{Cx, El, ScrollSpec, TextEdit, col, row, spacer};
 use theme::Palette;
 use widgets::*;
@@ -136,6 +137,8 @@ pub enum Command {
     /// Start tracing the path to a host (replacing any running trace).
     StartTrace(String),
     StopTrace,
+    /// Scan for nearby Wi-Fi networks.
+    ScanWiFi,
     /// Look a name up on the system's and the public resolvers.
     DnsQuery(String, RecordType),
     /// Time the resolvers against each other.
@@ -167,6 +170,16 @@ pub struct TraceState {
     pub trace: Option<Trace>,
     pub running: bool,
     pub error: Option<String>,
+}
+
+/// Nearby Wi-Fi networks from the last scan.
+#[derive(Default)]
+pub struct WiFiScanState {
+    pub scanning: bool,
+    pub networks: Option<Vec<ScannedNetwork>>,
+    pub error: Option<String>,
+    /// Unix seconds of the last scan.
+    pub at: Option<f64>,
 }
 
 /// The DNS screen: the last lookup on every resolver, the speed comparison and the checks.
@@ -289,6 +302,7 @@ pub struct Ui {
     pub speed: SpeedState,
     pub wifi: Option<WiFiInfo>,
     pub wifi_history: Vec<WiFiPoint>,
+    pub wifi_scan: WiFiScanState,
     pub apps: Option<Vec<ProcessTraffic>>,
     pub info: Option<NetworkInfo>,
     pub public_ip: Option<PublicIp>,
@@ -321,6 +335,7 @@ impl Ui {
             speed: SpeedState::default(),
             wifi: None,
             wifi_history: Vec::new(),
+            wifi_scan: WiFiScanState::default(),
             apps: None,
             info: None,
             public_ip: None,
