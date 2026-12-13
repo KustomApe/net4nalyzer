@@ -16,7 +16,7 @@ To check a screen without opening a window, render it headless. It uses one roun
 
 ```sh
 cargo run -- --snap out.png --scene security
-# scenes: dashboard, bandwidth, speed, latency, uptime, trace, dns, wifi, apps, devices, security, connections, events, info
+# scenes: dashboard, bandwidth, usage, speed, latency, uptime, trace, dns, wifi, apps, devices, security, connections, events, info
 ```
 
 Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from your own data.
@@ -42,6 +42,7 @@ Put measurement and parsing in the backend crates with unit tests; keep rune out
 - "All" in the bandwidth view adds up the `en*` interfaces only; VPN and other tunnels are left out to avoid double counting.
 - DHCP and IPv6 details come from `ipconfig getsummary`. Router advertisements carry the router's real MAC, so its vendor is known even when ARP is hidden.
 - Connections come from `nettop`, which, unlike `lsof`, sees root and other users' processes. macOS keeps sshd's authentication messages private, so SSH connection counts are estimated from sshd processes.
+- Data usage (`crates/traffic/src/usage.rs`) saves the last counter values with `kern.boottime`. The same boot and a larger value add the difference (so time the app was closed is counted); a new boot, or a smaller value (an interface that came back), adds the whole counter.
 - The connection history (`crates/traffic/src/connectivity.rs`) is fed by the latency worker every round. It records watch sessions as well as outages, so uptime only counts time the app was running.
 - The trace sends ICMP echo requests with a TTL per hop from one unprivileged `SOCK_DGRAM` ICMP socket, reading answers between probes so round-trip times stay accurate. One socket keeps one ICMP identifier: MAP-E and DS-Lite gateways drop the first packets of every new identifier, which made per-hop `traceroute` processes lose the destination.
 - DNS queries are built and parsed in `crates/traffic/src/dns.rs` and sent over UDP/53 straight to each resolver (macOS has no `dig`). Tampering is judged only on answers that can't legitimately differ: a random nonexistent `.com` name and the resolvers' own names (one.one.one.one, dns.google). CDN answers that differ between resolvers are shown but not logged.

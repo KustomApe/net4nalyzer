@@ -27,6 +27,7 @@ use net4nalyzer_traffic::info::{NetworkInfo, PublicIp};
 use net4nalyzer_traffic::latency::{LatencyPoint, LatencyStats, Target};
 use net4nalyzer_traffic::speedtest::SpeedTestResult;
 use net4nalyzer_traffic::traceroute::Trace;
+use net4nalyzer_traffic::usage::UsageLog;
 use net4nalyzer_traffic::wifi::{WiFiInfo, WiFiPoint};
 use rune::{Cx, El, ScrollSpec, TextEdit, col, row, spacer};
 use theme::Palette;
@@ -36,6 +37,7 @@ use widgets::*;
 pub enum Section {
     Dashboard,
     Bandwidth,
+    Usage,
     SpeedTest,
     Latency,
     Uptime,
@@ -51,9 +53,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 14] = [
+    pub const ALL: [Section; 15] = [
         Section::Dashboard,
         Section::Bandwidth,
+        Section::Usage,
         Section::SpeedTest,
         Section::Latency,
         Section::Uptime,
@@ -72,6 +75,7 @@ impl Section {
         match self {
             Section::Dashboard => "ダッシュボード",
             Section::Bandwidth => "帯域",
+            Section::Usage => "通信量の履歴",
             Section::SpeedTest => "速度テスト",
             Section::Latency => "遅延 (Ping)",
             Section::Uptime => "接続履歴",
@@ -91,6 +95,7 @@ impl Section {
         match self {
             Section::Dashboard => "dashboard",
             Section::Bandwidth => "bandwidth",
+            Section::Usage => "usage",
             Section::SpeedTest => "speedtest",
             Section::Latency => "latency",
             Section::Uptime => "uptime",
@@ -227,6 +232,12 @@ pub struct ViewState {
     pub trace_host: TextEdit,
     pub dns_name: TextEdit,
     pub dns_type: RecordType,
+    /// The monthly cap in GB and its reset day, as typed.
+    pub cap_gb: TextEdit,
+    pub cap_day: TextEdit,
+    /// 0 = every interface, n = the n-th Wi-Fi network in the usage history.
+    pub cap_scope: usize,
+    pub usage_range: usize,
 }
 
 impl Default for ViewState {
@@ -252,6 +263,10 @@ impl Default for ViewState {
             trace_host: TextEdit::new("1.1.1.1"),
             dns_name: TextEdit::new("www.apple.com"),
             dns_type: RecordType::A,
+            cap_gb: TextEdit::new(""),
+            cap_day: TextEdit::new("1"),
+            cap_scope: 0,
+            usage_range: 1,
         }
     }
 }
@@ -268,6 +283,9 @@ pub struct Ui {
     /// Outages and watch sessions, shared with the latency worker that feeds it.
     pub connectivity: Arc<Mutex<ConnectivityLog>>,
     pub connectivity_message: Option<String>,
+    /// Data usage per hour and day, shared with the worker that adds to it each minute.
+    pub usage: Arc<Mutex<UsageLog>>,
+    pub usage_message: Option<String>,
     pub speed: SpeedState,
     pub wifi: Option<WiFiInfo>,
     pub wifi_history: Vec<WiFiPoint>,
@@ -298,6 +316,8 @@ impl Ui {
             dns: DnsState::default(),
             connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),
             connectivity_message: None,
+            usage: Arc::new(Mutex::new(UsageLog::in_memory())),
+            usage_message: None,
             speed: SpeedState::default(),
             wifi: None,
             wifi_history: Vec::new(),
@@ -340,6 +360,28 @@ impl Ui {
 
     pub fn connectivity(&self) -> std::sync::MutexGuard<'_, ConnectivityLog> {
         self.connectivity.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn usage(&self) -> std::sync::MutexGuard<'_, UsageLog> {
+        self.usage.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Fills the cap fields from the saved plan (call after installing the shared usage log).
+    pub fn load_plan_fields(&mut self) {
+        let (plan, networks) = {
+            let log = self.usage();
+            (log.plan().cloned(), log.networks())
+        };
+        if let Some(plan) = plan {
+            self.view.cap_gb = TextEdit::new(format!("{}", plan.cap as f64 / 1e9));
+            self.view.cap_day = TextEdit::new(plan.reset_day.to_string());
+            self.view.cap_scope = match plan.scope {
+                net4nalyzer_traffic::usage::Scope::All => 0,
+                net4nalyzer_traffic::usage::Scope::Network(n) => {
+                    networks.iter().position(|x| *x == n).map_or(0, |i| i + 1)
+                }
+            };
+        }
     }
 
     pub fn online_count(&self) -> usize {

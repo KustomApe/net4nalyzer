@@ -31,6 +31,15 @@ icon!(
     )
 );
 icon!(
+    CALENDAR,
+    "calendar",
+    concat!(
+        r#"<rect x="2" y="3" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.5" fill="none"/>"#,
+        r#"<path d="M2 6.5h12M5.25 1.75v2.5M10.75 1.75v2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        r#"<path d="M5 12v-2M8 12V8.5M11 12v-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
+    )
+);
+icon!(
     SPEED,
     "speed",
     concat!(
@@ -142,6 +151,7 @@ pub fn section(s: Section) -> &'static Icon {
     match s {
         Section::Dashboard => &GAUGE,
         Section::Bandwidth => &CHART,
+        Section::Usage => &CALENDAR,
         Section::SpeedTest => &SPEED,
         Section::Latency => &TIMER,
         Section::Uptime => &PULSE,

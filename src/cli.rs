@@ -27,6 +27,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Round-trip time to the router, 1.1.1.1 and 8.8.8.8 (or HOSTs)",
     ),
     (
+        "usage",
+        "Data used today, this month and per day, and the monthly cap (recorded by the app)",
+    ),
+    (
         "uptime [DAYS]",
         "Connection history recorded by the app: uptime and outages (default 7 days)",
     ),
@@ -87,7 +91,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -116,6 +120,7 @@ pub fn run(args: &[String]) -> i32 {
         "info" => info_cmd(as_json),
         "bandwidth" => bandwidth(rest.first().and_then(|s| s.parse().ok()).unwrap_or(10)),
         "ping" => ping(rest),
+        "usage" => usage_cmd(as_json),
         "uptime" => uptime(
             rest.first().and_then(|s| s.parse().ok()).unwrap_or(7),
             as_json,
@@ -296,6 +301,52 @@ fn ping(hosts: &[&str]) -> i32 {
             format::ms(s.jitter),
             s.loss_percent
         );
+    }
+    0
+}
+
+fn usage_cmd(as_json: bool) -> i32 {
+    use net4nalyzer_traffic::usage::{Scope, UsageLog, month_start};
+    let log = UsageLog::load();
+    let now = net4nalyzer_common::store::now();
+    let today = format::day_start(now);
+    let (d_rx, d_tx) = log.total(today, now + 1.0, &Scope::All);
+    let (m_rx, m_tx) = log.total(month_start(now), now + 1.0, &Scope::All);
+    let days = log.per_day(now, 14);
+    let cycle = log.cycle_usage(now);
+    if as_json {
+        json(&serde_json::json!({
+            "today": {"rx": d_rx, "tx": d_tx},
+            "month": {"rx": m_rx, "tx": m_tx},
+            "days": days.iter().map(|(t, rx, tx)| serde_json::json!({"date": format::date(*t), "rx": rx, "tx": tx})).collect::<Vec<_>>(),
+            "cap": cycle.map(|(used, plan, start, end)| serde_json::json!({"used": used, "cap": plan.cap, "reset_day": plan.reset_day, "from": format::date(start), "until": format::date(end - 1.0)})),
+        }));
+        return 0;
+    }
+    let b = |v: u64| format::bytes(v as f64);
+    row(
+        "Today",
+        format!("{} (↓ {} ↑ {})", b(d_rx + d_tx), b(d_rx), b(d_tx)),
+    );
+    row(
+        "This month",
+        format!("{} (↓ {} ↑ {})", b(m_rx + m_tx), b(m_rx), b(m_tx)),
+    );
+    if let Some((used, plan, _, end)) = cycle {
+        row(
+            "Monthly cap",
+            format!(
+                "{} of {} ({:.0}%), resets {}",
+                b(used),
+                b(plan.cap),
+                used as f64 / plan.cap.max(1) as f64 * 100.0,
+                format::date(end)
+            ),
+        );
+    }
+    println!("\n{:<12} {:>12} {:>12}", "day", "received", "sent");
+    for (t, rx, tx) in days {
+        println!("{:<12} {:>12} {:>12}", format::date(t), b(rx), b(tx));
     }
     0
 }
