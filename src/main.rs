@@ -29,6 +29,7 @@ fn main() {
             ("bandwidth", |s: &mut Ui| s.section = Section::Bandwidth),
             ("speed", |s: &mut Ui| s.section = Section::SpeedTest),
             ("latency", |s: &mut Ui| s.section = Section::Latency),
+            ("trace", |s: &mut Ui| s.section = Section::Trace),
             ("wifi", |s: &mut Ui| s.section = Section::WiFi),
             ("apps", |s: &mut Ui| s.section = Section::Apps),
             ("devices", |s: &mut Ui| s.section = Section::Devices),

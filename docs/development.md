@@ -16,7 +16,7 @@ To check a screen without opening a window, render it headless. It uses one roun
 
 ```sh
 cargo run -- --snap out.png --scene security
-# scenes: dashboard, bandwidth, speed, latency, wifi, apps, devices, security, connections, events, info
+# scenes: dashboard, bandwidth, speed, latency, trace, wifi, apps, devices, security, connections, events, info
 ```
 
 Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from your own data.
@@ -42,6 +42,7 @@ Put measurement and parsing in the backend crates with unit tests; keep rune out
 - "All" in the bandwidth view adds up the `en*` interfaces only; VPN and other tunnels are left out to avoid double counting.
 - DHCP and IPv6 details come from `ipconfig getsummary`. Router advertisements carry the router's real MAC, so its vendor is known even when ARP is hidden.
 - Connections come from `nettop`, which, unlike `lsof`, sees root and other users' processes. macOS keeps sshd's authentication messages private, so SSH connection counts are estimated from sshd processes.
+- The trace sends ICMP echo requests with a TTL per hop from one unprivileged `SOCK_DGRAM` ICMP socket, reading answers between probes so round-trip times stay accurate. One socket keeps one ICMP identifier: MAP-E and DS-Lite gateways drop the first packets of every new identifier, which made per-hop `traceroute` processes lose the destination.
 - Security notifications use `osascript`'s `display notification`.
 - The data files stay readable by the old Swift app's format: Swift dates (seconds since 2001) are converted on load, `devices.json` in camelCase is accepted, and event severities stored as integers are read.
 

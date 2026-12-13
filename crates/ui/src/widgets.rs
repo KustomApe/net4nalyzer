@@ -579,6 +579,36 @@ pub fn search_field<S: 'static>(
         )
 }
 
+/// A text field of a given width that runs `on_submit` when Return is pressed.
+pub fn submit_field<S: 'static>(
+    p: &Palette,
+    key: &str,
+    edit: &rune::TextEdit,
+    placeholder: &str,
+    width: f32,
+    field: impl for<'a> Fn(&'a mut S) -> &'a mut rune::TextEdit + 'static,
+    on_submit: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    row()
+        .w(width)
+        .h(28.0)
+        .px(8.0)
+        .center_y()
+        .radius(7.0)
+        .fill(p.card)
+        .border(1.0, p.separator)
+        .child(
+            rune::text_input(edit, theme::BODY)
+                .key(key.to_owned())
+                .label(placeholder.to_owned())
+                .placeholder(placeholder.to_owned(), p.tertiary)
+                .color(p.text)
+                .w_full()
+                .on_edit(field)
+                .on_submit(on_submit),
+        )
+}
+
 /// A small text-only button for secondary actions inside cards.
 pub fn link_button<S: 'static>(
     p: &Palette,

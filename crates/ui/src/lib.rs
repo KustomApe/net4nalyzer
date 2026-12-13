@@ -24,6 +24,7 @@ use net4nalyzer_traffic::bandwidth::BandwidthSnapshot;
 use net4nalyzer_traffic::info::{NetworkInfo, PublicIp};
 use net4nalyzer_traffic::latency::{LatencyPoint, LatencyStats, Target};
 use net4nalyzer_traffic::speedtest::SpeedTestResult;
+use net4nalyzer_traffic::traceroute::Trace;
 use net4nalyzer_traffic::wifi::{WiFiInfo, WiFiPoint};
 use rune::{Cx, El, ScrollSpec, TextEdit, col, row, spacer};
 use theme::Palette;
@@ -35,6 +36,7 @@ pub enum Section {
     Bandwidth,
     SpeedTest,
     Latency,
+    Trace,
     WiFi,
     Apps,
     Devices,
@@ -45,11 +47,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::SpeedTest,
         Section::Latency,
+        Section::Trace,
         Section::WiFi,
         Section::Apps,
         Section::Devices,
@@ -65,6 +68,7 @@ impl Section {
             Section::Bandwidth => "帯域",
             Section::SpeedTest => "速度テスト",
             Section::Latency => "遅延 (Ping)",
+            Section::Trace => "経路 (トレース)",
             Section::WiFi => "Wi-Fi",
             Section::Apps => "アプリ別通信",
             Section::Devices => "LAN 内のデバイス",
@@ -81,6 +85,7 @@ impl Section {
             Section::Bandwidth => "bandwidth",
             Section::SpeedTest => "speedtest",
             Section::Latency => "latency",
+            Section::Trace => "trace",
             Section::WiFi => "wifi",
             Section::Apps => "apps",
             Section::Devices => "devices",
@@ -113,6 +118,9 @@ pub enum Command {
     InspectDevice(String),
     /// Wake-on-LAN magic packet to the device at this IP.
     WakeDevice(String),
+    /// Start tracing the path to a host (replacing any running trace).
+    StartTrace(String),
+    StopTrace,
 
     /// Open a URL (System Settings panes use `x-apple.systempreferences:`).
     OpenUrl(String),
@@ -130,6 +138,14 @@ pub struct LatencyState {
     pub targets: Vec<Target>,
     pub points: Vec<LatencyPoint>,
     pub stats: Vec<(String, LatencyStats)>,
+}
+
+/// The trace screen: the trace being run (or the last one) and whether it is still probing.
+#[derive(Default)]
+pub struct TraceState {
+    pub trace: Option<Trace>,
+    pub running: bool,
+    pub error: Option<String>,
 }
 
 /// LAN device screen state. The book is shared with the scan worker, which locks it only to merge.
@@ -178,6 +194,7 @@ pub struct ViewState {
     pub selected_device: Option<String>,
     pub rename: TextEdit,
     pub renaming: bool,
+    pub trace_host: TextEdit,
 }
 
 impl Default for ViewState {
@@ -200,6 +217,7 @@ impl Default for ViewState {
             selected_device: None,
             rename: TextEdit::new(""),
             renaming: false,
+            trace_host: TextEdit::new("1.1.1.1"),
         }
     }
 }
@@ -211,6 +229,7 @@ pub struct Ui {
 
     pub bandwidth: Option<BandwidthSnapshot>,
     pub latency: LatencyState,
+    pub trace: TraceState,
     pub speed: SpeedState,
     pub wifi: Option<WiFiInfo>,
     pub wifi_history: Vec<WiFiPoint>,
@@ -237,6 +256,7 @@ impl Ui {
             version: String::new(),
             bandwidth: None,
             latency: LatencyState::default(),
+            trace: TraceState::default(),
             speed: SpeedState::default(),
             wifi: None,
             wifi_history: Vec::new(),

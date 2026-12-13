@@ -10,6 +10,7 @@
 | 帯域 | インターフェース別のスループット、平均・ピーク、このセッションの通信量、起動後の累計 (パケット数・エラー数) |
 | 速度テスト | macOS 標準の `networkQuality` で計測。下り・上り、待機時の往復時間 (RTT)、応答性 (RPM)、履歴グラフ |
 | 遅延 (Ping) | ルーター・1.1.1.1・8.8.8.8 に 2 秒ごとに ping。平均・最小・最大・ジッター・パケットロス |
+| 経路 (トレース) | 宛先を入力して開始すると、経路上のルーターに 1 秒ごとに ICMP を送り、ホップごとの IP・逆引き名・ロス・最新/平均/最小/最大の応答時間・ゆらぎ (標準偏差) を更新し続けます。応答しないホップは `*`。ロスは黄・50% 以上と遅延の急増は赤 |
 | Wi-Fi | 信号強度 (RSSI)、ノイズ、SN 比、リンク速度、チャンネル、周波数帯、規格、信号の推移 |
 | アプリ別通信 | `nettop` によるプロセスごとのリアルタイム通信量 |
 | LAN 内のデバイス | ネットワーク内の機器の一覧と詳しい調査 ([下記](#lan-内のデバイス)) |
@@ -52,6 +53,7 @@ net4nalyzer                 ウィンドウとメニューバー項目を開く
 net4nalyzer info            接続・アドレス・DNS・DHCP リース・グローバル IP
 net4nalyzer bandwidth [秒]  現在の下り・上り速度 (既定 10 秒)
 net4nalyzer ping [ホスト…]  ルーター・1.1.1.1・8.8.8.8 (またはホスト) への遅延
+net4nalyzer trace ホスト [回数]  ホップごとのロスと遅延 (MTR 風、既定 10 回)
 net4nalyzer speedtest       networkQuality による速度・応答性の計測 (約 20 秒)
 net4nalyzer wifi            SSID・信号・ノイズ・チャンネル・規格
 net4nalyzer apps            プロセスごとの通信量
@@ -63,7 +65,7 @@ net4nalyzer connections     外部に公開中のポートと外部からの着�
 net4nalyzer events [N]      セキュリティログ
 ```
 
-`info`・`wifi`・`scan`・`audit`・`connections`・`events` などは `--json` で機械可読な出力になります。
+`info`・`trace`・`wifi`・`scan`・`audit`・`connections`・`events` などは `--json` で機械可読な出力になります。
 
 ## 許可とデータ
 

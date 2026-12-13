@@ -9,7 +9,8 @@ use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::ConnectionWatcher;
 use net4nalyzer_security::events::EventLog;
 use net4nalyzer_traffic::{
-    apps, bandwidth::BandwidthSampler, info, latency::LatencyMonitor, speedtest, wifi::WiFiMonitor,
+    apps, bandwidth::BandwidthSampler, info, latency::LatencyMonitor, speedtest,
+    traceroute::Tracer, wifi::WiFiMonitor,
 };
 use net4nalyzer_ui::Ui;
 
@@ -24,6 +25,15 @@ pub fn state() -> Ui {
     let mut sampler = BandwidthSampler::new();
     let mut wifi = WiFiMonitor::new();
     let apps = std::thread::spawn(apps::sample);
+    let trace = std::thread::spawn(|| {
+        let mut t = Tracer::new("1.1.1.1").ok()?;
+        for _ in 0..3 {
+            t.round().ok()?;
+        }
+        let names = net4nalyzer_security::connections::reverse_lookup(&t.trace().unnamed());
+        t.trace_mut().set_names(&names);
+        Some(t.trace().clone())
+    });
     for _ in 0..4 {
         sampler.sample();
         ui.wifi = wifi.poll();
@@ -37,6 +47,7 @@ pub fn state() -> Ui {
     ui.latency.stats = latency.stats();
     ui.apps = apps.join().ok().flatten();
     ui.info = Some(net);
+    ui.trace.trace = trace.join().ok().flatten();
 
     let mut watcher = ConnectionWatcher::new();
     if let Some(mut snap) = watcher.poll() {

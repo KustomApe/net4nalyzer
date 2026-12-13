@@ -47,6 +47,16 @@ icon!(
     )
 );
 icon!(
+    ROUTE,
+    "route",
+    concat!(
+        r#"<circle cx="3" cy="13" r="1.6" stroke="currentColor" stroke-width="1.4" fill="none"/>"#,
+        r#"<circle cx="13" cy="3" r="1.6" stroke="currentColor" stroke-width="1.4" fill="none"/>"#,
+        r#"<path d="M4.4 12.2 7 10.5V6.5l2.6-1.7M11.6 3.8 9.6 4.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        r#"<circle cx="7" cy="8.5" r="1" fill="currentColor"/>"#
+    )
+);
+icon!(
     WIFI,
     "wifi",
     concat!(
@@ -121,6 +131,7 @@ pub fn section(s: Section) -> &'static Icon {
         Section::Bandwidth => &CHART,
         Section::SpeedTest => &SPEED,
         Section::Latency => &TIMER,
+        Section::Trace => &ROUTE,
         Section::WiFi => &WIFI,
         Section::Apps => &APPS,
         Section::Devices => &DEVICES,

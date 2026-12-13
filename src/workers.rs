@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use net4nalyzer_devices::{self as devices, AlertCategory, AlertSeverity, DeviceAlert, DeviceBook};
 use net4nalyzer_security::audit::Auditor;
-use net4nalyzer_security::connections::{ConnectionWatcher, Listener};
+use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
 use net4nalyzer_security::events::{EventKind, SecurityEvent, Severity};
 use net4nalyzer_traffic::{
-    apps, bandwidth::BandwidthSampler, info, latency::LatencyMonitor, speedtest, wifi::WiFiMonitor,
+    apps, bandwidth::BandwidthSampler, info, latency::LatencyMonitor, speedtest,
+    traceroute::Tracer, wifi::WiFiMonitor,
 };
 use net4nalyzer_ui::{Command, Ui};
 use rune::{AppHandle, Tray};
@@ -64,6 +65,7 @@ pub struct Workers {
     connections_on: Arc<AtomicBool>,
     devices: Sender<DeviceJob>,
     speed_running: Arc<AtomicBool>,
+    trace: Sender<Option<String>>,
 }
 
 enum DeviceJob {
@@ -254,6 +256,13 @@ impl Workers {
             let _ = devices_tx.send(DeviceJob::SetAuto(true));
         }
 
+        // Traceroute: one round a second while a trace runs (`Some(host)` starts, `None` stops).
+        let (trace_tx, trace_rx) = mpsc::channel::<Option<String>>();
+        {
+            let handle = handle.clone();
+            thread::spawn(move || trace_worker(handle, trace_rx));
+        }
+
         Workers {
             handle,
             interface,
@@ -263,6 +272,7 @@ impl Workers {
             connections_on,
             devices: devices_tx,
             speed_running: Arc::new(AtomicBool::new(false)),
+            trace: trace_tx,
         }
     }
 
@@ -300,6 +310,12 @@ impl Workers {
             Command::WakeDevice(ip) => {
                 let _ = self.devices.send(DeviceJob::Wake(ip));
             }
+            Command::StartTrace(host) => {
+                let _ = self.trace.send(Some(host));
+            }
+            Command::StopTrace => {
+                let _ = self.trace.send(None);
+            }
             Command::OpenUrl(url) => {
                 thread::spawn(move || {
                     let _ = std::process::Command::new("/usr/bin/open")
@@ -335,6 +351,71 @@ impl Workers {
                 ui.speed.history = results;
             });
         });
+    }
+}
+
+fn trace_worker(handle: AppHandle<Ui>, jobs: Receiver<Option<String>>) {
+    let mut current: Option<Tracer> = None;
+    let mut next_round = Instant::now();
+    loop {
+        // Idle: wait for a host. Tracing: take new requests between rounds, a second apart.
+        let job = if current.is_some() {
+            match jobs.recv_timeout(next_round.saturating_duration_since(Instant::now())) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match jobs.recv() {
+                Ok(job) => Some(job),
+                Err(_) => return,
+            }
+        };
+        match job {
+            Some(Some(host)) => match Tracer::new(&host) {
+                Ok(t) => current = Some(t),
+                Err(e) => {
+                    current = None;
+                    let message = e.to_string();
+                    handle.update(move |ui, _| {
+                        ui.trace.running = false;
+                        ui.trace.error = Some(message);
+                    });
+                    continue;
+                }
+            },
+            Some(None) => {
+                current = None;
+                handle.update(|ui, _| ui.trace.running = false);
+                continue;
+            }
+            None => {}
+        }
+        let Some(tracer) = current.as_mut() else {
+            continue;
+        };
+        next_round = Instant::now() + Duration::from_secs(1);
+        match tracer.round() {
+            Ok(()) => {
+                let names = connections::reverse_lookup(&tracer.trace().unnamed());
+                tracer.trace_mut().set_names(&names);
+                let snapshot = tracer.trace().clone();
+                handle.update(move |ui, _| {
+                    // A stop pressed during the round wins over its result.
+                    if ui.trace.running {
+                        ui.trace.trace = Some(snapshot);
+                    }
+                });
+            }
+            Err(e) => {
+                current = None;
+                let message = e.to_string();
+                handle.update(move |ui, _| {
+                    ui.trace.running = false;
+                    ui.trace.error = Some(message);
+                });
+            }
+        }
     }
 }
 
