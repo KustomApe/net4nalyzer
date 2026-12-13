@@ -1,0 +1,50 @@
+# Development
+
+Building needs an Apple silicon Mac with macOS 14 or later and Rust; [rustup](https://rustup.rs) installs the toolchain pinned in `rust-toolchain.toml`. The scripts in `scripts/` are plain Bash.
+
+```sh
+cargo run --release                   # open the window and the menu bar item
+cargo run -- help                     # the CLI
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                # add -- --ignored for tests that touch the network or the system
+scripts/bundle.sh                     # build/Net4nalyzer.app, ad-hoc signed
+scripts/package.sh                    # dist/Net4nalyzer-macos-arm64.zip and its .sha256
+```
+
+To check a screen without opening a window, render it headless. It uses one round of real measurements:
+
+```sh
+cargo run -- --snap out.png --scene security
+# scenes: dashboard, bandwidth, speed, latency, wifi, apps, devices, security, connections, events, info
+```
+
+Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from your own data.
+
+## Architecture
+
+| Location          | What belongs here                                                                                       | Workspace dependencies |
+| ----------------- | ------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `crates/common`   | Running commands with a timeout, the data directory and JSON storage, number and date formatting        | None                   |
+| `crates/traffic`  | Bandwidth counters, ping, speed test, Wi-Fi, per-app traffic, network info (DHCP leases, IPv6 RA)      | common                 |
+| `crates/devices`  | LAN discovery (ping, ARP, Bonjour, NetBIOS, UPnP, EUI-64), the OUI list, inspection, Wake-on-LAN, the device book | common     |
+| `crates/security` | The security audit, listeners and connections, code signatures, the event log                          | common                 |
+| `crates/ui`       | The [rune](https://github.com/anomalyco/rune) screens: state (`Ui`) and views                           | all of the above       |
+| `src/`            | The binary: CLI, background worker threads, menu bar item, notifications, headless previews             | all of the above       |
+
+All measurements are synchronous. `src/workers.rs` runs them on threads (bandwidth every second, latency and Wi-Fi every 2 seconds, apps every 3, connections every 5 while enabled, network info every 30 seconds, the audit every 10 minutes) and hands results to the UI through `AppHandle::update`. The UI sends work back as `Command`s. The device book is shared between the UI and the device worker as `Arc<Mutex<DeviceBook>>`.
+
+Put measurement and parsing in the backend crates with unit tests; keep rune out of them.
+
+## Implementation notes
+
+- Traffic counters come from `sysctl(IFMIB_IFDATA)`. `NET_RT_IFLIST2` returns values rounded to 1 KB and truncated to 32 bits for regular apps, so it isn't used.
+- "All" in the bandwidth view adds up the `en*` interfaces only; VPN and other tunnels are left out to avoid double counting.
+- DHCP and IPv6 details come from `ipconfig getsummary`. Router advertisements carry the router's real MAC, so its vendor is known even when ARP is hidden.
+- Connections come from `nettop`, which, unlike `lsof`, sees root and other users' processes. macOS keeps sshd's authentication messages private, so SSH connection counts are estimated from sshd processes.
+- Security notifications use `osascript`'s `display notification`.
+- The data files stay readable by the old Swift app's format: Swift dates (seconds since 2001) are converted on load, `devices.json` in camelCase is accepted, and event severities stored as integers are read.
+
+## Packaging
+
+`scripts/bundle.sh` builds the release binary, stamps `VERSION` and the commit count into `packaging/Info.plist`, copies `packaging/AppIcon.icns` and signs the bundle (ad hoc by default, or with `IDENTITY` and the hardened runtime). `--out <dir>` puts the bundle elsewhere; the Homebrew formula uses it to build into its prefix. `scripts/package.sh` runs it and writes `dist/Net4nalyzer-macos-arm64.zip` and its SHA-256.
