@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use net4nalyzer_devices::DeviceBook;
 
+use net4nalyzer_devices::monitor::MonitorBook;
 use net4nalyzer_security::audit::AuditReport;
 use net4nalyzer_security::connections::ConnectionsSnapshot;
 use net4nalyzer_security::events::{EventKind, EventLog, SecurityEvent, Severity};
@@ -42,6 +43,7 @@ pub enum Section {
     SpeedTest,
     Latency,
     Uptime,
+    Monitors,
     Trace,
     Routes,
     Dns,
@@ -57,13 +59,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 19] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::Usage,
         Section::SpeedTest,
         Section::Latency,
         Section::Uptime,
+        Section::Monitors,
         Section::Trace,
         Section::Routes,
         Section::Dns,
@@ -86,6 +89,7 @@ impl Section {
             Section::SpeedTest => "速度テスト",
             Section::Latency => "遅延 (Ping)",
             Section::Uptime => "接続履歴",
+            Section::Monitors => "死活監視",
             Section::Trace => "経路 (トレース)",
             Section::Routes => "経路表・VPN",
             Section::Dns => "DNS 診断",
@@ -109,6 +113,7 @@ impl Section {
             Section::SpeedTest => "speedtest",
             Section::Latency => "latency",
             Section::Uptime => "uptime",
+            Section::Monitors => "monitors",
             Section::Trace => "trace",
             Section::Routes => "routes",
             Section::Dns => "dns",
@@ -163,6 +168,10 @@ pub enum Command {
     RefreshPortMaps,
     /// Run the STUN NAT test and the IPv6 test.
     TestNat,
+    /// Look for rogue DHCP servers and router advertisements now.
+    CheckRogue,
+    /// Check one monitor (or all) now.
+    CheckMonitors(Option<String>),
 
     /// Open a URL (System Settings panes use `x-apple.systempreferences:`).
     OpenUrl(String),
@@ -190,6 +199,32 @@ pub struct TraceState {
     pub error: Option<String>,
 }
 
+/// The add / edit form of the monitoring screen.
+pub struct MonitorForm {
+    pub name: TextEdit,
+    pub target: TextEdit,
+    /// Index into the interval choices.
+    pub interval: usize,
+    /// The monitor being edited, or `None` when adding.
+    pub editing: Option<String>,
+    pub message: Option<String>,
+    /// The monitor whose response-time chart is shown.
+    pub selected: Option<String>,
+}
+
+impl Default for MonitorForm {
+    fn default() -> Self {
+        Self {
+            name: TextEdit::new(""),
+            target: TextEdit::new(""),
+            interval: 1,
+            editing: None,
+            message: None,
+            selected: None,
+        }
+    }
+}
+
 /// Routing and neighbour tables, read every 30 seconds, and the default-route changes seen.
 pub struct RoutesState {
     pub snapshot: Option<net4nalyzer_traffic::routes::RoutingSnapshot>,
@@ -211,6 +246,13 @@ impl Default for RoutesState {
             table: 0,
         }
     }
+}
+
+/// Rogue DHCP / router advertisement / captive portal check.
+#[derive(Default)]
+pub struct RogueState {
+    pub running: bool,
+    pub report: Option<net4nalyzer_traffic::rogue::RogueReport>,
 }
 
 /// NAT type and the IPv6 test, run at start and on request.
@@ -364,7 +406,11 @@ pub struct Ui {
     pub dns: DnsState,
     pub portmap: PortMapState,
     pub nat: NatState,
+    pub rogue: RogueState,
     pub routes: RoutesState,
+    /// Endpoint monitors and their history, shared with the worker that checks them.
+    pub monitors: Arc<Mutex<MonitorBook>>,
+    pub monitor_form: MonitorForm,
     /// Outages and watch sessions, shared with the latency worker that feeds it.
     pub connectivity: Arc<Mutex<ConnectivityLog>>,
     pub connectivity_message: Option<String>,
@@ -407,6 +453,9 @@ impl Ui {
             portmap: PortMapState::default(),
             nat: NatState::default(),
             routes: RoutesState::default(),
+            rogue: RogueState::default(),
+            monitors: Arc::new(Mutex::new(MonitorBook::in_memory())),
+            monitor_form: MonitorForm::default(),
             connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),
             connectivity_message: None,
             usage: Arc::new(Mutex::new(UsageLog::in_memory())),
@@ -459,6 +508,10 @@ impl Ui {
         self.connectivity.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn monitors(&self) -> std::sync::MutexGuard<'_, MonitorBook> {
+        self.monitors.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn usage(&self) -> std::sync::MutexGuard<'_, UsageLog> {
         self.usage.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -501,15 +554,25 @@ impl Ui {
         } else {
             ""
         };
+        let outages = match self.monitors().down_count() {
+            0 => String::new(),
+            n => format!("✕{n} "),
+        };
         format!(
-            "{warn}↓{} ↑{}",
+            "{outages}{warn}↓{} ↑{}",
             compact_byte_rate(down),
             compact_byte_rate(up)
         )
     }
 }
 
-fn sidebar(s: &Ui, p: &Palette) -> El {
+/// Room above the sidebar's title for the macOS traffic lights, which the full-size content view
+/// draws over the window's top-left corner (`titlebar_inset` is 0 in full screen).
+fn sidebar_top(titlebar_inset: f32) -> f32 {
+    if titlebar_inset > 0.0 { 40.0 } else { 14.0 }
+}
+
+fn sidebar(s: &Ui, p: &Palette, titlebar_inset: f32) -> El {
     let unread = s.log.unacknowledged_serious();
     let items = Section::ALL.iter().map(|&sec| {
         let selected = s.section == sec;
@@ -554,7 +617,7 @@ fn sidebar(s: &Ui, p: &Palette) -> El {
         .h_full()
         .fill(p.sidebar)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.separator)
-        .pt(14.0)
+        .pt(sidebar_top(titlebar_inset))
         .px(10.0)
         .pb(12.0)
         .gap(2.0)
@@ -593,7 +656,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         .w_full()
         .h_full()
         .fill(p.bg)
-        .child(sidebar(s, &p))
+        .child(sidebar(s, &p, cx.titlebar_inset()))
         .child(
             col()
                 .grow(1.0)

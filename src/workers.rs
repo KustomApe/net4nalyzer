@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use net4nalyzer_common::{format, store};
-use net4nalyzer_devices::portmap;
 use net4nalyzer_devices::{self as devices, AlertCategory, AlertSeverity, DeviceAlert, DeviceBook};
+use net4nalyzer_devices::{monitor, portmap};
 use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
 use net4nalyzer_security::events::{EventKind, SecurityEvent, Severity};
@@ -22,7 +22,7 @@ use net4nalyzer_traffic::{
     dns::RecordType,
     info, latency,
     latency::LatencyMonitor,
-    nat, routes, speedtest,
+    nat, rogue, routes, speedtest,
     traceroute::Tracer,
     usage::{self, UsageLog},
     wifi,
@@ -83,6 +83,8 @@ pub struct Workers {
     trace: Sender<Option<String>>,
     dns: Sender<DnsJob>,
     portmap: Sender<()>,
+    monitor: Sender<Option<String>>,
+    rogue: Sender<()>,
 }
 
 enum DnsJob {
@@ -114,6 +116,7 @@ impl Workers {
         book: Arc<Mutex<DeviceBook>>,
         connectivity: Arc<Mutex<ConnectivityLog>>,
         usage: Arc<Mutex<UsageLog>>,
+        monitors: Arc<Mutex<monitor::MonitorBook>>,
     ) -> Workers {
         let gateway: Arc<Mutex<Option<String>>> = Arc::default();
         let listeners: Arc<Mutex<Vec<Listener>>> = Arc::default();
@@ -409,6 +412,20 @@ impl Workers {
             });
         }
 
+        // Rogue DHCP / router advertisements / captive portal: at start, every 30 minutes, on request.
+        let (rogue_tx, rogue_rx) = mpsc::channel::<()>();
+        {
+            let handle = handle.clone();
+            thread::spawn(move || rogue_worker(handle, rogue_rx));
+        }
+
+        // Endpoint monitors: each when its interval is up, or on request.
+        let (monitor_tx, monitor_rx) = mpsc::channel::<Option<String>>();
+        {
+            let handle = handle.clone();
+            thread::spawn(move || monitor_worker(handle, monitors, monitor_rx));
+        }
+
         // UPnP port mappings: at start, every 10 minutes and on request.
         let (portmap_tx, portmap_rx) = mpsc::channel::<()>();
         {
@@ -429,6 +446,8 @@ impl Workers {
             trace: trace_tx,
             dns: dns_tx,
             portmap: portmap_tx,
+            monitor: monitor_tx,
+            rogue: rogue_tx,
         }
     }
 
@@ -527,6 +546,12 @@ impl Workers {
                 let _ = self.dns.send(DnsJob::Check);
             }
             Command::TestNat => self.test_nat(),
+            Command::CheckRogue => {
+                let _ = self.rogue.send(());
+            }
+            Command::CheckMonitors(id) => {
+                let _ = self.monitor.send(id);
+            }
             Command::RefreshPortMaps => {
                 let _ = self.portmap.send(());
             }
@@ -648,6 +673,143 @@ pub fn route_event(c: &routes::RouteChange) -> SecurityEvent {
         ),
         600.0,
     )
+}
+
+fn monitor_worker(
+    handle: AppHandle<Ui>,
+    book: Arc<Mutex<monitor::MonitorBook>>,
+    jobs: Receiver<Option<String>>,
+) {
+    let running: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+    loop {
+        let forced = match jobs.recv_timeout(Duration::from_secs(5)) {
+            Ok(id) => Some(id),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let now = net4nalyzer_common::store::now();
+        let todo: Vec<(monitor::Monitor, bool)> = {
+            let b = book.lock().unwrap_or_else(|e| e.into_inner());
+            let list = match &forced {
+                Some(Some(id)) => b.get(id).cloned().into_iter().collect(),
+                Some(None) => b.monitors.iter().filter(|m| m.enabled).cloned().collect(),
+                None => b.due(now),
+            };
+            list.into_iter()
+                .map(|m| {
+                    let cert = b.cert_due(&m.id, now) || forced.is_some();
+                    (m, cert)
+                })
+                .collect()
+        };
+        for (m, cert) in todo {
+            if !running.lock().unwrap().insert(m.id.clone()) {
+                continue;
+            }
+            let (handle, book, running) = (handle.clone(), book.clone(), running.clone());
+            thread::spawn(move || {
+                let sample = monitor::check(&m);
+                let cert = if cert { monitor::check_cert(&m) } else { None };
+                let mut alerts = book
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record(&m.id, sample);
+                if let Some(c) = cert {
+                    alerts.extend(
+                        book.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_cert(&m.id, c),
+                    );
+                }
+                for a in &alerts {
+                    notify::post_text(&a.title(), &a.body());
+                }
+                running.lock().unwrap().remove(&m.id);
+                handle.update(|ui, _| refresh_tray(ui));
+            });
+        }
+    }
+}
+
+const ROGUE_EVERY: Duration = Duration::from_secs(1800);
+
+/// Security events for a rogue check: several DHCP servers (critical) and routers that newly
+/// started advertising (a warning; critical when a known router's address now has another MAC).
+pub fn rogue_events(r: &rogue::RogueReport) -> Vec<SecurityEvent> {
+    let mut events = Vec::new();
+    for p in r.dhcp.iter().filter(|p| p.rogue()) {
+        let mut ids: Vec<&str> = p.servers.iter().map(|s| s.server.as_str()).collect();
+        ids.sort_unstable();
+        let list = p
+            .servers
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} (ゲートウェイ {}、DNS {})",
+                    s.server,
+                    s.router.as_deref().unwrap_or("なし"),
+                    if s.dns.is_empty() {
+                        "なし".to_owned()
+                    } else {
+                        s.dns.join(", ")
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+        events.push(
+            SecurityEvent::new(
+                EventKind::Rogue,
+                Severity::Critical,
+                format!("DHCP サーバーが {} 台応答しました ({})", p.servers.len(), p.interface),
+                format!(
+                    "同じネットワークで複数の DHCP サーバーが動いています: {list}。ルーター以外が答えている場合、通信先や DNS を書き換える攻撃の可能性があります。持ち込まれた機器やルーターを 2 台つないでいないか確認してください。"
+                ),
+            )
+            .with_key(format!("rogue-dhcp-{}-{}", p.interface, ids.join(",")), 86_400.0),
+        );
+    }
+    for new in &r.new_routers {
+        let n = &new.router;
+        let spoof = new.previous_mac.is_some();
+        events.push(
+            SecurityEvent::new(
+                EventKind::Rogue,
+                if spoof { Severity::Critical } else { Severity::Warning },
+                format!("新しいルーターが IPv6 の経路を広告しています ({})", n.interface),
+                format!(
+                    "{} ({}) からのルーター広告 (RA) を初めて受け取りました。{}心当たりがなければ、偽のルーターが IPv6 の通信を横取りしようとしている可能性があります。",
+                    n.address,
+                    n.mac.as_deref().unwrap_or("MAC 不明"),
+                    match &new.previous_mac {
+                        Some(m) => format!("同じアドレスのルーターは以前 {m} でした。"),
+                        None => String::new(),
+                    }
+                ),
+            )
+            .with_key(format!("rogue-ra-{}-{}", n.interface, n.address), 86_400.0),
+        );
+    }
+    events
+}
+
+fn rogue_worker(handle: AppHandle<Ui>, jobs: Receiver<()>) {
+    let mut memory = rogue::RouterMemory::load();
+    loop {
+        handle.update(|ui, _| ui.rogue.running = true);
+        let report = rogue::check(&mut memory);
+        let events = rogue_events(&report);
+        handle.update(move |ui, _| {
+            ui.rogue.report = Some(report);
+            ui.rogue.running = false;
+            record(ui, events);
+        });
+        match jobs.recv_timeout(ROGUE_EVERY) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        while jobs.try_recv().is_ok() {}
+    }
 }
 
 const PORTMAP_EVERY: Duration = Duration::from_secs(600);

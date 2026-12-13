@@ -113,6 +113,14 @@ icon!(
     )
 );
 icon!(
+    BEACON,
+    "beacon",
+    concat!(
+        r#"<circle cx="8" cy="8" r="1.75" fill="currentColor"/>"#,
+        r#"<path d="M4.75 11.25a4.6 4.6 0 0 1 0-6.5M11.25 4.75a4.6 4.6 0 0 1 0 6.5M2.6 13.4a7.6 7.6 0 0 1 0-10.8M13.4 2.6a7.6 7.6 0 0 1 0 10.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#
+    )
+);
+icon!(
     SPLIT,
     "split",
     concat!(
@@ -190,6 +198,7 @@ pub fn section(s: Section) -> &'static Icon {
         Section::InboundMap => &MAP,
         Section::PortMap => &DOOR,
         Section::Routes => &SPLIT,
+        Section::Monitors => &BEACON,
         Section::Events => &LIST,
         Section::Info => &GLOBE,
     }

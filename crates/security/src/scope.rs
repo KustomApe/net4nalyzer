@@ -116,6 +116,7 @@ fn common_name(port: u16) -> Option<&'static str> {
         7000 => "AirPlay",
         8080 => "HTTP (代替)",
         8443 => "HTTPS (代替)",
+        9877 => "Net4nalyzer のメトリクス (Prometheus)",
         27017 => "MongoDB",
         49152 => "AirDrop / 連携機能 (rapportd)",
         _ => return None,

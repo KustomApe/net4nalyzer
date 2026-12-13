@@ -65,6 +65,134 @@ fn ms(v: Option<f64>) -> Option<String> {
 }
 
 /// NAT type (STUN), CGNAT and the IPv6 test.
+fn rogue_card(s: &Ui, p: &Palette) -> El {
+    use net4nalyzer_traffic::rogue::Captive;
+    let st = &s.rogue;
+    let mut c = card(p, Some("キャプティブポータル・不正な DHCP / RA")).child(
+        row()
+            .w_full()
+            .center_y()
+            .child(
+                label(
+                    "DHCP の問い合わせ (DISCOVER・INFORM) を送って応答するサーバーを数え、IPv6 のルーター広告の送信元を記録します。30 分ごとに確認します。",
+                    theme::CAPTION,
+                    p.secondary,
+                )
+                .grow(1.0),
+            )
+            .child(button(
+                p,
+                "rogue-check",
+                if st.running { "確認中…" } else { "再確認" },
+                false,
+                !st.running,
+                |s: &mut Ui, _| s.send(Command::CheckRogue),
+            )),
+    );
+    let Some(r) = &st.report else {
+        return c.child(para("確認中…", theme::BODY, p.secondary));
+    };
+    let (captive, tint) = match &r.captive {
+        Captive::Open => (
+            "なし (そのままインターネットに出られます)".to_owned(),
+            p.good,
+        ),
+        Captive::Portal { redirect } => (
+            match redirect {
+                Some(u) => format!("あり: ログインページ {u}"),
+                None => "あり: ブラウザーでログインが必要です".to_owned(),
+            },
+            p.warn,
+        ),
+        Captive::Unknown(e) => (e.clone(), p.tertiary),
+    };
+    c = c.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(label("キャプティブポータル", theme::BODY, p.secondary).w(180.0))
+            .child(label(captive, theme::BODY, tint).truncate()),
+    );
+    for d in &r.dhcp {
+        let (text, tint) = if d.rogue() {
+            (
+                format!(
+                    "{} 台が応答 ⚠︎ {}",
+                    d.servers.len(),
+                    d.servers
+                        .iter()
+                        .map(|s| s.server.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                p.bad,
+            )
+        } else if let Some(s) = d.servers.first() {
+            (format!("1 台 ({}) · 正常", s.server), p.good)
+        } else {
+            (d.error.clone().unwrap_or_default(), p.tertiary)
+        };
+        c = c.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    label(
+                        format!("DHCP サーバー ({})", d.interface),
+                        theme::BODY,
+                        p.secondary,
+                    )
+                    .w(180.0),
+                )
+                .child(label(text, theme::BODY, tint).truncate()),
+        );
+    }
+    let mut by_iface: Vec<&str> = r.routers.iter().map(|x| x.interface.as_str()).collect();
+    by_iface.dedup();
+    for iface in by_iface {
+        let list: Vec<_> = r.routers.iter().filter(|x| x.interface == iface).collect();
+        let text = list
+            .iter()
+            .map(|x| match &x.mac {
+                Some(m) => format!("{} ({m})", x.address),
+                None => x.address.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let tint = if list.len() > 1 { p.warn } else { p.text };
+        c = c.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(label(format!("RA の送信元 ({iface})"), theme::BODY, p.secondary).w(180.0))
+                .child(label(text, theme::BODY, tint).truncate()),
+        );
+    }
+    for n in &r.new_routers {
+        c = c.child(para(
+            format!(
+                "新しいルーター: {} ({}){}",
+                n.router.address,
+                n.router.interface,
+                n.previous_mac
+                    .as_ref()
+                    .map(|m| format!(" · 以前の MAC {m} と違います"))
+                    .unwrap_or_default()
+            ),
+            theme::CAPTION,
+            p.bad,
+        ));
+    }
+    c.child(label(
+        format!("確認 {}", format::time_of_day(r.at)),
+        theme::CAPTION,
+        p.tertiary,
+    ))
+}
+
 fn nat_card(s: &Ui, p: &Palette) -> El {
     use net4nalyzer_traffic::nat::{self, Cgnat, NatType};
     let st = &s.nat;
@@ -260,7 +388,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
                     )),
             ),
     );
-    page = page.child(nat_card(s, p));
+    page = page.child(nat_card(s, p)).child(rogue_card(s, p));
     let mut dns = card(p, Some("DNS サーバー"));
     if i.dns_servers.is_empty() {
         dns = dns.child(label("—", theme::BODY, p.secondary));

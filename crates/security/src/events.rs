@@ -48,10 +48,12 @@ pub enum EventKind {
     Arp,
     Dns,
     PortMap,
+    /// Rogue DHCP servers and unexpected router advertisements.
+    Rogue,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 9] = [
+    pub const ALL: [EventKind; 10] = [
         EventKind::Device,
         EventKind::Connection,
         EventKind::Listener,
@@ -61,6 +63,7 @@ impl EventKind {
         EventKind::Arp,
         EventKind::Dns,
         EventKind::PortMap,
+        EventKind::Rogue,
     ];
 
     /// Japanese label.
@@ -75,6 +78,7 @@ impl EventKind {
             EventKind::Arp => "なりすまし",
             EventKind::Dns => "DNS",
             EventKind::PortMap => "ポート開放",
+            EventKind::Rogue => "不正な DHCP・RA",
         }
     }
 }

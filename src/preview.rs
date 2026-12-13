@@ -17,6 +17,7 @@ use net4nalyzer_ui::Ui;
 pub fn state() -> Ui {
     let mut ui = Ui::new(EventLog::load(), Arc::new(Mutex::new(DeviceBook::load())));
     ui.usage = Arc::new(Mutex::new(net4nalyzer_traffic::usage::UsageLog::load()));
+    ui.monitors = Arc::new(Mutex::new(net4nalyzer_devices::monitor::MonitorBook::load()));
     ui.load_plan_fields();
     ui.connectivity = Arc::new(Mutex::new(
         net4nalyzer_traffic::connectivity::ConnectivityLog::load(),
@@ -32,6 +33,9 @@ pub fn state() -> Ui {
     let apps = std::thread::spawn(apps::sample);
     let scan = std::thread::spawn(net4nalyzer_traffic::wifi_scan::scan);
     let stun = std::thread::spawn(net4nalyzer_traffic::nat::stun_test);
+    let rogue = std::thread::spawn(|| {
+        net4nalyzer_traffic::rogue::check(&mut net4nalyzer_traffic::rogue::RouterMemory::in_memory())
+    });
     let v6 = std::thread::spawn(|| {
         let i = net4nalyzer_traffic::info::read();
         net4nalyzer_traffic::nat::ipv6_test(i.local_ipv6.as_deref())
@@ -96,6 +100,7 @@ pub fn state() -> Ui {
     }
     ui.nat.nat = stun.join().ok();
     ui.nat.ipv6 = v6.join().ok();
+    ui.rogue.report = rogue.join().ok();
     if let Ok(mut r) = portmaps.join() {
         // A sample of what a console's mapping looks like, next to the real ones.
         if r.upnp.is_some() {

@@ -60,12 +60,28 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Nearby Wi-Fi networks, channel crowding and the recommended channel per band",
     ),
     (
+        "monitors [check]",
+        "Registered endpoint monitors and their state; `check` runs every check now",
+    ),
+    (
         "geoip ADDRESS...",
         "Country, AS number and organisation of IP addresses (offline database, downloaded weekly)",
     ),
     (
         "routes [neighbors|vpn]",
         "The routing tables, the ARP/NDP neighbour tables, or VPNs and tunnels",
+    ),
+    (
+        "watch [bandwidth|ping|wifi] [--interval S] [--count N]",
+        "Measure at an interval and print a line each time (JSON Lines with --json)",
+    ),
+    (
+        "metrics [--serve] [--port N]",
+        "Prometheus metrics; --serve answers GET /metrics on 127.0.0.1 (default port 9877)",
+    ),
+    (
+        "lan-check",
+        "Rogue DHCP servers, router advertisements from new routers, and captive portals",
     ),
     (
         "nat",
@@ -111,7 +127,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, lan-check, monitors, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -138,6 +154,8 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         "info" => info_cmd(as_json),
+        "watch" => crate::export::watch(rest, as_json),
+        "metrics" => crate::export::metrics(rest),
         "bandwidth" => bandwidth(rest.first().and_then(|s| s.parse().ok()).unwrap_or(10)),
         "ping" => ping(rest),
         "usage" => usage_cmd(as_json),
@@ -162,9 +180,11 @@ pub fn run(args: &[String]) -> i32 {
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
+        "monitors" => monitors_cmd(rest.first() == Some(&"check"), as_json),
         "geoip" => geoip_cmd(rest, as_json),
         "routes" => routes_cmd(rest.first().copied(), as_json),
         "nat" => nat_cmd(as_json),
+        "lan-check" => lan_check_cmd(as_json),
         "portmap" => portmap_cmd(as_json),
         "apps" => apps_cmd(),
         "scan" => scan(as_json),
@@ -727,6 +747,148 @@ fn wifi_scan_cmd(as_json: bool) -> i32 {
         println!("    {}", r.reason());
     }
     0
+}
+
+fn lan_check_cmd(as_json: bool) -> i32 {
+    use net4nalyzer_traffic::rogue::{self, Captive};
+    let mut memory = rogue::RouterMemory::load();
+    let r = rogue::check(&mut memory);
+    let rogue_dhcp = r.dhcp.iter().any(|d| d.rogue());
+    if as_json {
+        json(&r);
+        return i32::from(rogue_dhcp || !r.new_routers.is_empty());
+    }
+    row(
+        "Captive portal",
+        match &r.captive {
+            Captive::Open => "none".to_owned(),
+            Captive::Portal { redirect } => format!(
+                "YES{}",
+                redirect
+                    .as_ref()
+                    .map(|u| format!(" ({u})"))
+                    .unwrap_or_default()
+            ),
+            Captive::Unknown(e) => e.clone(),
+        },
+    );
+    for d in &r.dhcp {
+        let servers = d
+            .servers
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} [{}{}]",
+                    s.server,
+                    s.kind,
+                    s.router
+                        .as_ref()
+                        .map(|g| format!(", gateway {g}"))
+                        .unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        row(
+            &format!("DHCP ({})", d.interface),
+            match (d.rogue(), &d.error) {
+                (true, _) => format!("ROGUE? {} servers: {servers}", d.servers.len()),
+                (false, Some(e)) if d.servers.is_empty() => e.clone(),
+                _ => servers,
+            },
+        );
+    }
+    for x in &r.routers {
+        row(
+            &format!("RA router ({})", x.interface),
+            format!("{} {}", x.address, x.mac.as_deref().unwrap_or("")),
+        );
+    }
+    for n in &r.new_routers {
+        row(
+            "NEW router",
+            format!(
+                "{} on {}{}",
+                n.router.address,
+                n.router.interface,
+                n.previous_mac
+                    .as_ref()
+                    .map(|m| format!(" (was {m})"))
+                    .unwrap_or_default()
+            ),
+        );
+    }
+    i32::from(rogue_dhcp || !r.new_routers.is_empty())
+}
+
+fn monitors_cmd(check_now: bool, as_json: bool) -> i32 {
+    use net4nalyzer_devices::monitor::{self, MonitorBook};
+    let mut book = MonitorBook::load();
+    if check_now {
+        let list: Vec<_> = book
+            .monitors
+            .iter()
+            .filter(|m| m.enabled)
+            .cloned()
+            .collect();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = list
+                .iter()
+                .map(|m| s.spawn(move || (m.id.clone(), monitor::check(m), monitor::check_cert(m))))
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for (id, sample, cert) in results {
+            book.record(&id, sample);
+            if let Some(c) = cert {
+                book.record_cert(&id, c);
+            }
+        }
+    }
+    let now = net4nalyzer_common::store::now();
+    if as_json {
+        json(&book
+            .monitors
+            .iter()
+            .map(|m| serde_json::json!({
+                "name": m.name, "target": m.target, "enabled": m.enabled, "interval": m.interval_secs,
+                "down": book.is_down(&m.id), "last": book.last(&m.id),
+                "uptime_24h": book.uptime(&m.id, now - 86_400.0),
+                "cert_days_left": book.certs.get(&m.id).and_then(|c| c.days_left(now)),
+            }))
+            .collect::<Vec<_>>());
+        return 0;
+    }
+    if book.monitors.is_empty() {
+        println!("No monitors yet: add them in the app's 死活監視 screen.");
+        return 0;
+    }
+    for m in &book.monitors {
+        let last = book.last(&m.id);
+        let state = if !m.enabled {
+            "paused".to_owned()
+        } else if book.is_down(&m.id) {
+            "DOWN".to_owned()
+        } else {
+            match last {
+                Some(l) if l.ok => l.ms.map_or("up".into(), |ms| format!("up {ms:.0} ms")),
+                Some(l) => format!("failing: {}", l.error.as_deref().unwrap_or("?")),
+                None => "not checked".into(),
+            }
+        };
+        let cert = book
+            .certs
+            .get(&m.id)
+            .and_then(|c| c.days_left(now))
+            .map(|d| format!(", cert {d:.0} days"))
+            .unwrap_or_default();
+        let up = book
+            .uptime(&m.id, now - 86_400.0)
+            .map(|u| format!(", 24h {:.2}%", u * 100.0))
+            .unwrap_or_default();
+        row(&m.name, format!("{state}{up}{cert}  ({})", m.target));
+    }
+    i32::from(book.down_count() > 0)
 }
 
 fn geoip_cmd(addresses: &[&str], as_json: bool) -> i32 {

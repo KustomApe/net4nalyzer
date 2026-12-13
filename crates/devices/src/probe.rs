@@ -532,13 +532,22 @@ pub fn http_title(ip: &str, port: u16) -> Option<String> {
 /// sent over the untrusted connection. Takes up to about 5 s.
 pub fn tls_certificate(ip: &str, port: u16) -> Option<TlsCertificate> {
     ip.parse::<std::net::Ipv4Addr>().ok()?;
-    let target = format!("{ip}:{port}");
-    let out = cmd::run(
-        "/usr/bin/openssl",
-        &["s_client", "-connect", &target],
-        Duration::from_secs(5),
-    )
-    .ok()?;
+    server_certificate(ip, port, None)
+}
+
+/// Fetches the certificate a server presents on `host:port`; `sni` names the site to ask for
+/// (needed for hosts serving several sites). `host` may be a name or an address.
+pub fn server_certificate(host: &str, port: u16, sni: Option<&str>) -> Option<TlsCertificate> {
+    let target = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let mut args = vec!["s_client", "-connect", &target];
+    if let Some(name) = sni {
+        args.extend(["-servername", name]);
+    }
+    let out = cmd::run("/usr/bin/openssl", &args, Duration::from_secs(8)).ok()?;
     let mut cert = parse_s_client(&out.stdout)?;
     // macOS's LibreSSL doesn't print validity in the chain: ask `openssl x509` about the PEM instead.
     if cert.not_after.is_none()

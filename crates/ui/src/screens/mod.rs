@@ -7,6 +7,7 @@ mod dns;
 mod events;
 mod inbound_map;
 mod info;
+mod monitors;
 mod portmap;
 mod routes;
 mod security;
@@ -44,6 +45,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::InboundMap => inbound_map::view(s, p),
         Section::PortMap => portmap::view(s, p),
         Section::Routes => routes::view(s, p),
+        Section::Monitors => monitors::view(s, p),
         Section::Events => events::view(s, p),
         Section::Info => info::view(s, p),
     }
