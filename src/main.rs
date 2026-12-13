@@ -42,6 +42,7 @@ fn main() {
             ("connections", |s: &mut Ui| s.section = Section::Connections),
             ("portmap", |s: &mut Ui| s.section = Section::PortMap),
             ("routes", |s: &mut Ui| s.section = Section::Routes),
+            ("monitors", |s: &mut Ui| s.section = Section::Monitors),
             ("events", |s: &mut Ui| s.section = Section::Events),
             ("info", |s: &mut Ui| s.section = Section::Info),
         ],
@@ -59,6 +60,7 @@ fn main() {
     let book = Arc::new(Mutex::new(DeviceBook::load()));
     let connectivity = Arc::new(Mutex::new(ConnectivityLog::load()));
     let usage = Arc::new(Mutex::new(UsageLog::load()));
+    let monitors = Arc::new(Mutex::new(net4nalyzer_devices::monitor::MonitorBook::load()));
     let app = app.init({
         let handle = handle.clone();
         let book = book.clone();
@@ -66,13 +68,19 @@ fn main() {
             let mut ui = Ui::new(EventLog::load(), book.clone());
             ui.connectivity = connectivity.clone();
             ui.usage = usage.clone();
+            ui.monitors = monitors.clone();
             ui.load_plan_fields();
             ui.version = env!("CARGO_PKG_VERSION").to_owned();
             ui.speed.history = net4nalyzer_traffic::speedtest::SpeedTestHistory::load()
                 .results()
                 .to_vec();
-            let workers =
-                workers::Workers::start(handle, book, connectivity.clone(), usage.clone());
+            let workers = workers::Workers::start(
+                handle,
+                book,
+                connectivity.clone(),
+                usage.clone(),
+                monitors.clone(),
+            );
             workers.dispatch(Command::TestNat);
             ui.set_sink(move |c: Command| workers.dispatch(c));
             ui
