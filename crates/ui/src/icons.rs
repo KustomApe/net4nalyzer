@@ -113,6 +113,14 @@ icon!(
     )
 );
 icon!(
+    SPLIT,
+    "split",
+    concat!(
+        r#"<path d="M1.75 8h4.5l3-4.25h5M6.25 8l3 4.25h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        r#"<path d="m12.5 2 1.75 1.75L12.5 5.5M12.5 10.5l1.75 1.75L12.5 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
+    )
+);
+icon!(
     DOOR,
     "door",
     concat!(
@@ -172,6 +180,7 @@ pub fn section(s: Section) -> &'static Icon {
         Section::Security => &SHIELD,
         Section::Connections => &LINKS,
         Section::PortMap => &DOOR,
+        Section::Routes => &SPLIT,
         Section::Events => &LIST,
         Section::Info => &GLOBE,
     }

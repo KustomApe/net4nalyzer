@@ -76,6 +76,24 @@ pub fn state() -> Ui {
     ui.latency.stats = latency.stats();
     ui.apps = apps.join().ok().flatten();
     ui.info = Some(net);
+    ui.routes.snapshot = Some(net4nalyzer_traffic::routes::read());
+    if let Some(snap) = &ui.routes.snapshot
+        && let Some(d) = snap.default_route(false)
+    {
+        // What a switch from Wi-Fi to this network looks like in the history.
+        ui.routes
+            .changes
+            .push(net4nalyzer_traffic::routes::RouteChange {
+                at: snap.at - 3600.0,
+                v6: false,
+                from: Some(net4nalyzer_traffic::routes::DefaultRoute {
+                    gateway: "192.168.0.1".into(),
+                    interface: "en1".into(),
+                }),
+                to: Some(d),
+                suspicious: false,
+            });
+    }
     ui.nat.nat = stun.join().ok();
     ui.nat.ipv6 = v6.join().ok();
     if let Ok(mut r) = portmaps.join() {

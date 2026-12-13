@@ -43,6 +43,7 @@ pub enum Section {
     Latency,
     Uptime,
     Trace,
+    Routes,
     Dns,
     WiFi,
     Apps,
@@ -55,7 +56,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 17] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::Usage,
@@ -63,6 +64,7 @@ impl Section {
         Section::Latency,
         Section::Uptime,
         Section::Trace,
+        Section::Routes,
         Section::Dns,
         Section::WiFi,
         Section::Apps,
@@ -83,6 +85,7 @@ impl Section {
             Section::Latency => "遅延 (Ping)",
             Section::Uptime => "接続履歴",
             Section::Trace => "経路 (トレース)",
+            Section::Routes => "経路表・VPN",
             Section::Dns => "DNS 診断",
             Section::WiFi => "Wi-Fi",
             Section::Apps => "アプリ別通信",
@@ -104,6 +107,7 @@ impl Section {
             Section::Latency => "latency",
             Section::Uptime => "uptime",
             Section::Trace => "trace",
+            Section::Routes => "routes",
             Section::Dns => "dns",
             Section::WiFi => "wifi",
             Section::Apps => "apps",
@@ -178,6 +182,29 @@ pub struct TraceState {
     pub trace: Option<Trace>,
     pub running: bool,
     pub error: Option<String>,
+}
+
+/// Routing and neighbour tables, read every 30 seconds, and the default-route changes seen.
+pub struct RoutesState {
+    pub snapshot: Option<net4nalyzer_traffic::routes::RoutingSnapshot>,
+    pub changes: Vec<net4nalyzer_traffic::routes::RouteChange>,
+    pub query: TextEdit,
+    /// 0 = IPv4, 1 = IPv6.
+    pub family: usize,
+    /// 0 = routes, 1 = neighbours.
+    pub table: usize,
+}
+
+impl Default for RoutesState {
+    fn default() -> Self {
+        Self {
+            snapshot: None,
+            changes: Vec::new(),
+            query: TextEdit::new(""),
+            family: 0,
+            table: 0,
+        }
+    }
 }
 
 /// NAT type and the IPv6 test, run at start and on request.
@@ -320,6 +347,7 @@ pub struct Ui {
     pub dns: DnsState,
     pub portmap: PortMapState,
     pub nat: NatState,
+    pub routes: RoutesState,
     /// Outages and watch sessions, shared with the latency worker that feeds it.
     pub connectivity: Arc<Mutex<ConnectivityLog>>,
     pub connectivity_message: Option<String>,
@@ -357,6 +385,7 @@ impl Ui {
             dns: DnsState::default(),
             portmap: PortMapState::default(),
             nat: NatState::default(),
+            routes: RoutesState::default(),
             connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),
             connectivity_message: None,
             usage: Arc::new(Mutex::new(UsageLog::in_memory())),
