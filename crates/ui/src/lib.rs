@@ -151,6 +151,8 @@ pub enum Command {
     DnsCheck,
     /// Read the router's UPnP port mappings now.
     RefreshPortMaps,
+    /// Run the STUN NAT test and the IPv6 test.
+    TestNat,
 
     /// Open a URL (System Settings panes use `x-apple.systempreferences:`).
     OpenUrl(String),
@@ -176,6 +178,14 @@ pub struct TraceState {
     pub trace: Option<Trace>,
     pub running: bool,
     pub error: Option<String>,
+}
+
+/// NAT type and the IPv6 test, run at start and on request.
+#[derive(Default)]
+pub struct NatState {
+    pub running: bool,
+    pub nat: Option<net4nalyzer_traffic::nat::NatReport>,
+    pub ipv6: Option<net4nalyzer_traffic::nat::Ipv6Report>,
 }
 
 /// The router's port mappings, read every 10 minutes.
@@ -309,6 +319,7 @@ pub struct Ui {
     pub trace: TraceState,
     pub dns: DnsState,
     pub portmap: PortMapState,
+    pub nat: NatState,
     /// Outages and watch sessions, shared with the latency worker that feeds it.
     pub connectivity: Arc<Mutex<ConnectivityLog>>,
     pub connectivity_message: Option<String>,
@@ -345,6 +356,7 @@ impl Ui {
             trace: TraceState::default(),
             dns: DnsState::default(),
             portmap: PortMapState::default(),
+            nat: NatState::default(),
             connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),
             connectivity_message: None,
             usage: Arc::new(Mutex::new(UsageLog::in_memory())),

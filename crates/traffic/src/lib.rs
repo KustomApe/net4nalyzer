@@ -15,6 +15,7 @@
 //!   [`wifi::WiFiMonitor`] (signal/noise history).
 //! - [`wifi_scan`]: [`wifi_scan::scan`] lists nearby networks; [`wifi_scan::loads`] and
 //!   [`wifi_scan::recommend`] work out channel crowding and the quietest channel per band.
+//! - [`nat`]: NAT type over STUN, carrier-grade NAT, and the IPv6 connectivity test.
 //! - [`apps`]: [`apps::sample`] runs `nettop` for per-process throughput; [`apps::parse_nettop`] is the parser.
 //! - [`info`]: [`info::read`] (addresses, gateway, DNS, MAC, MTU, connection type, attached networks,
 //!   DHCP/IPv6 configs, Wi-Fi) and [`info::fetch_public_ip`] (ipify.org via curl, slow).
@@ -36,6 +37,7 @@ pub mod connectivity;
 pub mod dns;
 pub mod info;
 pub mod latency;
+pub mod nat;
 pub mod speedtest;
 pub mod traceroute;
 pub mod usage;

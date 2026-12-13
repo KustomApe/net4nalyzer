@@ -31,6 +31,11 @@ pub fn state() -> Ui {
     let mut wifi = WiFiMonitor::new();
     let apps = std::thread::spawn(apps::sample);
     let scan = std::thread::spawn(net4nalyzer_traffic::wifi_scan::scan);
+    let stun = std::thread::spawn(net4nalyzer_traffic::nat::stun_test);
+    let v6 = std::thread::spawn(|| {
+        let i = net4nalyzer_traffic::info::read();
+        net4nalyzer_traffic::nat::ipv6_test(i.local_ipv6.as_deref())
+    });
     let portmaps = std::thread::spawn(|| {
         let gw = net4nalyzer_traffic::info::read().gateway;
         net4nalyzer_devices::portmap::read(gw.as_deref())
@@ -71,6 +76,8 @@ pub fn state() -> Ui {
     ui.latency.stats = latency.stats();
     ui.apps = apps.join().ok().flatten();
     ui.info = Some(net);
+    ui.nat.nat = stun.join().ok();
+    ui.nat.ipv6 = v6.join().ok();
     if let Ok(mut r) = portmaps.join() {
         // A sample of what a console's mapping looks like, next to the real ones.
         if r.upnp.is_some() {

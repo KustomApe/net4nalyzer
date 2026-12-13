@@ -86,6 +86,9 @@ pub struct PortMapReport {
     pub upnp_error: Option<String>,
     /// From UPnP `GetExternalIPAddress`.
     pub external_ip: Option<String>,
+    /// UPnP answered 0.0.0.0: the router has no IPv4 WAN address of its own (MAP-E, DS-Lite).
+    #[serde(default)]
+    pub wan_missing: bool,
     pub natpmp: Option<NatPmp>,
     pub natpmp_error: Option<String>,
     /// The router answered a PCP (RFC 6887) request.
@@ -326,10 +329,7 @@ pub fn gateway_from(location: &str) -> Result<UpnpGateway, String> {
 /// Reads the external address and every mapping (up to 512) over UPnP.
 pub fn upnp_mappings(gw: &UpnpGateway) -> Result<(Option<String>, Vec<PortMapping>), String> {
     let external = match soap(gw, "GetExternalIPAddress", &[]) {
-        // Routers behind MAP-E / DS-Lite or not yet online answer 0.0.0.0.
-        SoapResult::Ok(xml) => {
-            xml_value(&xml, "NewExternalIPAddress").filter(|s| !s.is_empty() && s != "0.0.0.0")
-        }
+        SoapResult::Ok(xml) => xml_value(&xml, "NewExternalIPAddress").filter(|s| !s.is_empty()),
         _ => None,
     };
     let mut out = Vec::new();
@@ -459,7 +459,9 @@ pub fn read(gateway: Option<&str>) -> PortMapReport {
     match upnp {
         Ok((gw, Ok((external, mappings)))) => {
             report.upnp = Some(gw);
-            report.external_ip = external;
+            // Routers behind MAP-E / DS-Lite (or not yet online) answer 0.0.0.0.
+            report.wan_missing = external.as_deref() == Some("0.0.0.0");
+            report.external_ip = external.filter(|e| e != "0.0.0.0");
             report.mappings = mappings;
         }
         Ok((gw, Err(e))) => {

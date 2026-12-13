@@ -72,6 +72,7 @@ fn main() {
                 .to_vec();
             let workers =
                 workers::Workers::start(handle, book, connectivity.clone(), usage.clone());
+            workers.dispatch(Command::TestNat);
             ui.set_sink(move |c: Command| workers.dispatch(c));
             ui
         }

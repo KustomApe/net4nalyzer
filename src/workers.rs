@@ -21,7 +21,7 @@ use net4nalyzer_traffic::{
     dns::RecordType,
     info, latency,
     latency::LatencyMonitor,
-    speedtest,
+    nat, speedtest,
     traceroute::Tracer,
     usage::{self, UsageLog},
     wifi,
@@ -381,6 +381,30 @@ impl Workers {
         }
     }
 
+    /// STUN and the IPv6 test, in parallel, each posted as it finishes.
+    fn test_nat(&self) {
+        let handle = self.handle.clone();
+        handle.update(|ui, _| {
+            ui.nat.running = true;
+            ui.nat.ipv6 = None;
+        });
+        {
+            let handle = handle.clone();
+            thread::spawn(move || {
+                let r = nat::stun_test();
+                handle.update(move |ui, _| ui.nat.nat = Some(r));
+            });
+        }
+        thread::spawn(move || {
+            let v6 = info::read().local_ipv6;
+            let r = nat::ipv6_test(v6.as_deref());
+            handle.update(move |ui, _| {
+                ui.nat.ipv6 = Some(r);
+                ui.nat.running = false;
+            });
+        });
+    }
+
     /// Runs a command from the window. Called on the main thread; never blocks.
     pub fn dispatch(&self, command: Command) {
         match command {
@@ -447,6 +471,7 @@ impl Workers {
             Command::DnsCheck => {
                 let _ = self.dns.send(DnsJob::Check);
             }
+            Command::TestNat => self.test_nat(),
             Command::RefreshPortMaps => {
                 let _ = self.portmap.send(());
             }
