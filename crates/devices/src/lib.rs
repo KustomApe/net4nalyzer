@@ -4,6 +4,7 @@
 //! * [`scan`]: the slow, parallel measurement (ping sweep, ARP, Bonjour, reverse DNS, probes);
 //!   [`DeviceBook`]: remembered devices (`devices.json`), merging a scan, names, trust, alerts.
 //! * [`probe`], [`bonjour`], [`inspect`]: the individual identification and inspection techniques.
+//! * [`portmap`]: UPnP IGD port mappings, NAT-PMP external address and PCP support.
 //! * [`mac`], [`oui`], [`wol`], [`csv`]: MAC helpers, the vendor registry, Wake-on-LAN, CSV export.
 //!
 //! Everything is blocking and thread-safe; call the slow functions from a worker thread.
@@ -17,6 +18,7 @@ pub mod inspect;
 pub mod mac;
 pub mod net;
 pub mod oui;
+pub mod portmap;
 pub mod probe;
 pub mod scan;
 pub mod sys;

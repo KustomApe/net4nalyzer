@@ -49,12 +49,13 @@ pub enum Section {
     Devices,
     Security,
     Connections,
+    PortMap,
     Events,
     Info,
 }
 
 impl Section {
-    pub const ALL: [Section; 15] = [
+    pub const ALL: [Section; 16] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::Usage,
@@ -68,6 +69,7 @@ impl Section {
         Section::Devices,
         Section::Security,
         Section::Connections,
+        Section::PortMap,
         Section::Events,
         Section::Info,
     ];
@@ -87,6 +89,7 @@ impl Section {
             Section::Devices => "LAN 内のデバイス",
             Section::Security => "セキュリティ診断",
             Section::Connections => "接続・待ち受け",
+            Section::PortMap => "ポート開放 (UPnP)",
             Section::Events => "セキュリティログ",
             Section::Info => "ネットワーク情報",
         }
@@ -107,6 +110,7 @@ impl Section {
             Section::Devices => "devices",
             Section::Security => "security",
             Section::Connections => "connections",
+            Section::PortMap => "portmap",
             Section::Events => "events",
             Section::Info => "info",
         }
@@ -145,6 +149,8 @@ pub enum Command {
     DnsCompare,
     /// Check the resolvers for redirected or rewritten answers.
     DnsCheck,
+    /// Read the router's UPnP port mappings now.
+    RefreshPortMaps,
 
     /// Open a URL (System Settings panes use `x-apple.systempreferences:`).
     OpenUrl(String),
@@ -170,6 +176,15 @@ pub struct TraceState {
     pub trace: Option<Trace>,
     pub running: bool,
     pub error: Option<String>,
+}
+
+/// The router's port mappings, read every 10 minutes.
+#[derive(Default)]
+pub struct PortMapState {
+    pub loading: bool,
+    pub report: Option<net4nalyzer_devices::portmap::PortMapReport>,
+    /// Keys of mappings that appeared since the app started.
+    pub new_keys: HashSet<String>,
 }
 
 /// Nearby Wi-Fi networks from the last scan.
@@ -293,6 +308,7 @@ pub struct Ui {
     pub latency: LatencyState,
     pub trace: TraceState,
     pub dns: DnsState,
+    pub portmap: PortMapState,
     /// Outages and watch sessions, shared with the latency worker that feeds it.
     pub connectivity: Arc<Mutex<ConnectivityLog>>,
     pub connectivity_message: Option<String>,
@@ -328,6 +344,7 @@ impl Ui {
             latency: LatencyState::default(),
             trace: TraceState::default(),
             dns: DnsState::default(),
+            portmap: PortMapState::default(),
             connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),
             connectivity_message: None,
             usage: Arc::new(Mutex::new(UsageLog::in_memory())),

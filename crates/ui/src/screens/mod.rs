@@ -6,6 +6,7 @@ mod devices;
 mod dns;
 mod events;
 mod info;
+mod portmap;
 mod security;
 mod trace;
 mod traffic;
@@ -38,6 +39,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::Devices => devices::view(s, p),
         Section::Security => security::view(s, p),
         Section::Connections => connections::view(s, p),
+        Section::PortMap => portmap::view(s, p),
         Section::Events => events::view(s, p),
         Section::Info => info::view(s, p),
     }

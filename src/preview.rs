@@ -31,6 +31,10 @@ pub fn state() -> Ui {
     let mut wifi = WiFiMonitor::new();
     let apps = std::thread::spawn(apps::sample);
     let scan = std::thread::spawn(net4nalyzer_traffic::wifi_scan::scan);
+    let portmaps = std::thread::spawn(|| {
+        let gw = net4nalyzer_traffic::info::read().gateway;
+        net4nalyzer_devices::portmap::read(gw.as_deref())
+    });
     let trace = std::thread::spawn(|| {
         let mut t = Tracer::new("1.1.1.1").ok()?;
         for _ in 0..3 {
@@ -67,6 +71,24 @@ pub fn state() -> Ui {
     ui.latency.stats = latency.stats();
     ui.apps = apps.join().ok().flatten();
     ui.info = Some(net);
+    if let Ok(mut r) = portmaps.join() {
+        // A sample of what a console's mapping looks like, next to the real ones.
+        if r.upnp.is_some() {
+            let sample = net4nalyzer_devices::portmap::PortMapping {
+                remote_host: String::new(),
+                external_port: 3389,
+                protocol: "TCP".into(),
+                internal_client: "192.168.1.40".into(),
+                internal_port: 3389,
+                enabled: true,
+                description: "Remote Desktop".into(),
+                lease_secs: 0,
+            };
+            ui.portmap.new_keys.insert(sample.key());
+            r.mappings.insert(0, sample);
+        }
+        ui.portmap.report = Some(r);
+    }
     if let Ok(Ok(list)) = scan.join() {
         ui.wifi_scan.networks = Some(list);
         ui.wifi_scan.at = Some(net4nalyzer_common::store::now());

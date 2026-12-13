@@ -40,6 +40,7 @@ fn main() {
             ("devices", |s: &mut Ui| s.section = Section::Devices),
             ("security", |s: &mut Ui| s.section = Section::Security),
             ("connections", |s: &mut Ui| s.section = Section::Connections),
+            ("portmap", |s: &mut Ui| s.section = Section::PortMap),
             ("events", |s: &mut Ui| s.section = Section::Events),
             ("info", |s: &mut Ui| s.section = Section::Info),
         ],
