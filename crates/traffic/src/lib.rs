@@ -16,6 +16,8 @@
 //! - [`apps`]: [`apps::sample`] runs `nettop` for per-process throughput; [`apps::parse_nettop`] is the parser.
 //! - [`info`]: [`info::read`] (addresses, gateway, DNS, MAC, MTU, connection type, attached networks,
 //!   DHCP/IPv6 configs, Wi-Fi) and [`info::fetch_public_ip`] (ipify.org via curl, slow).
+//! - [`traceroute`]: [`traceroute::Trace`] (`new`, `round`, `record`) probes every hop with
+//!   single-TTL ICMP traceroutes in parallel and keeps MTR-style per-hop statistics.
 //! - [`address`]: [`address::load`] / [`address::parse`] for DHCP lease and router-advertisement details
 //!   from `ipconfig getsummary`.
 
@@ -25,4 +27,5 @@ pub mod bandwidth;
 pub mod info;
 pub mod latency;
 pub mod speedtest;
+pub mod traceroute;
 pub mod wifi;

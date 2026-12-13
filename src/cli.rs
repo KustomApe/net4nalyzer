@@ -8,7 +8,9 @@ use net4nalyzer_devices::{self as devices, DeviceBook};
 use net4nalyzer_security::audit::{Auditor, Group, Status};
 use net4nalyzer_security::connections::ConnectionWatcher;
 use net4nalyzer_security::events::EventLog;
-use net4nalyzer_traffic::{apps, bandwidth::BandwidthSampler, info, latency, speedtest, wifi};
+use net4nalyzer_traffic::{
+    apps, bandwidth::BandwidthSampler, info, latency, speedtest, traceroute, wifi,
+};
 
 pub const COMMANDS: &[(&str, &str)] = &[
     (
@@ -22,6 +24,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "ping [HOST…]",
         "Round-trip time to the router, 1.1.1.1 and 8.8.8.8 (or HOSTs)",
+    ),
+    (
+        "trace HOST [ROUNDS]",
+        "Loss and round-trip time per hop on the path to HOST (MTR-style, default 10 rounds)",
     ),
     (
         "speedtest",
@@ -64,7 +70,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, trace, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -93,6 +99,14 @@ pub fn run(args: &[String]) -> i32 {
         "info" => info_cmd(as_json),
         "bandwidth" => bandwidth(rest.first().and_then(|s| s.parse().ok()).unwrap_or(10)),
         "ping" => ping(rest),
+        "trace" => match rest.first() {
+            Some(host) => trace(
+                host,
+                rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(10),
+                as_json,
+            ),
+            None => fail("usage: net4nalyzer trace HOST [ROUNDS]"),
+        },
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "apps" => apps_cmd(),
@@ -255,6 +269,81 @@ fn ping(hosts: &[&str]) -> i32 {
             format::ms(s.jitter),
             s.loss_percent
         );
+    }
+    0
+}
+
+fn trace(host: &str, rounds: usize, as_json: bool) -> i32 {
+    let mut tracer = match traceroute::Tracer::new(host) {
+        Ok(t) => t,
+        Err(e) => return fail(&e.to_string()),
+    };
+    for i in 0..rounds.max(1) {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if !as_json {
+            eprint!("\rround {}/{rounds}…", i + 1);
+        }
+        if let Err(e) = tracer.round() {
+            if !as_json {
+                eprintln!();
+            }
+            return fail(&e.to_string());
+        }
+    }
+    let names = net4nalyzer_security::connections::reverse_lookup(&tracer.trace().unnamed());
+    tracer.trace_mut().set_names(&names);
+    let t = tracer.trace();
+    if as_json {
+        json(&serde_json::json!({
+            "host": t.host,
+            "destination": t.destination,
+            "reached_at": t.reached_at,
+            "rounds": t.rounds,
+            "hops": t.hops.iter().map(|h| {
+                let st = h.stats();
+                serde_json::json!({
+                    "ttl": h.ttl, "address": h.address, "name": h.name, "addresses": h.addresses,
+                    "sent": h.sent(), "received": h.received(), "loss_percent": st.loss_percent,
+                    "last": st.last, "avg": st.average, "best": st.min, "worst": st.max, "stdev": h.stdev(),
+                })
+            }).collect::<Vec<_>>(),
+        }));
+        return 0;
+    }
+    eprintln!();
+    println!(
+        "Trace to {} ({})",
+        t.host,
+        t.destination.as_deref().unwrap_or("?")
+    );
+    println!(
+        "{:>3}  {:<44} {:>6} {:>5} {:>9} {:>9} {:>9} {:>9} {:>9}",
+        "#", "host", "loss", "sent", "last", "avg", "best", "worst", "stdev"
+    );
+    for h in &t.hops {
+        let st = h.stats();
+        let host = match (&h.address, &h.name) {
+            (None, _) => "*".to_owned(),
+            (Some(a), Some(n)) => format!("{n} ({a})"),
+            (Some(a), None) => a.clone(),
+        };
+        println!(
+            "{:>3}  {:<44} {:>5.0}% {:>5} {:>9} {:>9} {:>9} {:>9} {:>9}",
+            h.ttl,
+            truncate(&host, 44),
+            st.loss_percent,
+            h.sent(),
+            format::ms(st.last),
+            format::ms(st.average),
+            format::ms(st.min),
+            format::ms(st.max),
+            format::ms(h.stdev()),
+        );
+    }
+    if t.reached_at.is_none() {
+        println!("\nThe destination did not answer; hops past the last reply are left out.");
     }
     0
 }

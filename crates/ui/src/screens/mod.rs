@@ -6,6 +6,7 @@ mod devices;
 mod events;
 mod info;
 mod security;
+mod trace;
 mod traffic;
 
 use net4nalyzer_traffic::info::{ConnectionType, NetworkInfo};
@@ -20,6 +21,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::Bandwidth => traffic::bandwidth(s, p),
         Section::SpeedTest => traffic::speed_test(s, p),
         Section::Latency => traffic::latency(s, p),
+        Section::Trace => trace::view(s, p),
         Section::WiFi => traffic::wifi(s, p),
         Section::Apps => traffic::apps(s, p),
         Section::Devices => devices::view(s, p),
