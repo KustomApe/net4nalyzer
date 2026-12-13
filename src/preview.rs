@@ -16,6 +16,9 @@ use net4nalyzer_ui::Ui;
 
 pub fn state() -> Ui {
     let mut ui = Ui::new(EventLog::load(), Arc::new(Mutex::new(DeviceBook::load())));
+    ui.connectivity = Arc::new(Mutex::new(
+        net4nalyzer_traffic::connectivity::ConnectivityLog::load(),
+    ));
     ui.version = env!("CARGO_PKG_VERSION").to_owned();
     ui.speed.history = speedtest::SpeedTestHistory::load().results().to_vec();
 

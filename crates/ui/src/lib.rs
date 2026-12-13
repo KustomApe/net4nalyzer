@@ -21,6 +21,7 @@ use net4nalyzer_security::connections::ConnectionsSnapshot;
 use net4nalyzer_security::events::{EventKind, EventLog, SecurityEvent, Severity};
 use net4nalyzer_traffic::apps::ProcessTraffic;
 use net4nalyzer_traffic::bandwidth::BandwidthSnapshot;
+use net4nalyzer_traffic::connectivity::ConnectivityLog;
 use net4nalyzer_traffic::dns::{EncryptedDns, Finding, Lookup, RecordType, ResolverScore};
 use net4nalyzer_traffic::info::{NetworkInfo, PublicIp};
 use net4nalyzer_traffic::latency::{LatencyPoint, LatencyStats, Target};
@@ -37,6 +38,7 @@ pub enum Section {
     Bandwidth,
     SpeedTest,
     Latency,
+    Uptime,
     Trace,
     Dns,
     WiFi,
@@ -49,11 +51,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 14] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::SpeedTest,
         Section::Latency,
+        Section::Uptime,
         Section::Trace,
         Section::Dns,
         Section::WiFi,
@@ -71,6 +74,7 @@ impl Section {
             Section::Bandwidth => "帯域",
             Section::SpeedTest => "速度テスト",
             Section::Latency => "遅延 (Ping)",
+            Section::Uptime => "接続履歴",
             Section::Trace => "経路 (トレース)",
             Section::Dns => "DNS 診断",
             Section::WiFi => "Wi-Fi",
@@ -89,6 +93,7 @@ impl Section {
             Section::Bandwidth => "bandwidth",
             Section::SpeedTest => "speedtest",
             Section::Latency => "latency",
+            Section::Uptime => "uptime",
             Section::Trace => "trace",
             Section::Dns => "dns",
             Section::WiFi => "wifi",
@@ -260,6 +265,9 @@ pub struct Ui {
     pub latency: LatencyState,
     pub trace: TraceState,
     pub dns: DnsState,
+    /// Outages and watch sessions, shared with the latency worker that feeds it.
+    pub connectivity: Arc<Mutex<ConnectivityLog>>,
+    pub connectivity_message: Option<String>,
     pub speed: SpeedState,
     pub wifi: Option<WiFiInfo>,
     pub wifi_history: Vec<WiFiPoint>,
@@ -288,6 +296,8 @@ impl Ui {
             latency: LatencyState::default(),
             trace: TraceState::default(),
             dns: DnsState::default(),
+            connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),
+            connectivity_message: None,
             speed: SpeedState::default(),
             wifi: None,
             wifi_history: Vec::new(),
@@ -326,6 +336,10 @@ impl Ui {
     /// Online devices the user hasn't marked as trusted.
     pub fn untrusted_online(&self) -> usize {
         self.devices.book().untrusted_online().len()
+    }
+
+    pub fn connectivity(&self) -> std::sync::MutexGuard<'_, ConnectivityLog> {
+        self.connectivity.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn online_count(&self) -> usize {

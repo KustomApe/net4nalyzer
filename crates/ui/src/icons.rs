@@ -47,6 +47,11 @@ icon!(
     )
 );
 icon!(
+    PULSE,
+    "pulse",
+    r#"<path d="M1.5 8.5h3l1.75-4.5 3.5 9 1.75-4.5h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
+);
+icon!(
     ROUTE,
     "route",
     concat!(
@@ -139,6 +144,7 @@ pub fn section(s: Section) -> &'static Icon {
         Section::Bandwidth => &CHART,
         Section::SpeedTest => &SPEED,
         Section::Latency => &TIMER,
+        Section::Uptime => &PULSE,
         Section::Trace => &ROUTE,
         Section::Dns => &SIGNPOST,
         Section::WiFi => &WIFI,

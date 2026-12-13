@@ -82,6 +82,30 @@ pub fn timestamp(unix: f64) -> String {
     )
 }
 
+/// The Unix time of local midnight at the start of the day `unix` falls in.
+pub fn day_start(unix: f64) -> f64 {
+    let t = unix as libc::time_t;
+    // SAFETY: localtime_r writes into the tm we own; mktime reads and normalizes it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return unix - unix.rem_euclid(86_400.0);
+    }
+    tm.tm_hour = 0;
+    tm.tm_min = 0;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    // SAFETY: `tm` is a valid, initialized struct.
+    unsafe { libc::mktime(&mut tm) as f64 }
+}
+
+/// Local date, "2026-12-13".
+pub fn date(unix: f64) -> String {
+    timestamp(unix)
+        .split_once(' ')
+        .map(|(d, _)| d.to_owned())
+        .unwrap_or_default()
+}
+
 /// Local time of day, "14:05:09".
 pub fn time_of_day(unix: f64) -> String {
     timestamp(unix)
@@ -110,5 +134,10 @@ mod tests {
         assert_eq!(ms(Some(42.4)), "42 ms");
         assert_eq!(duration(3725.0), "1h 02m");
         assert_eq!(duration(184.0), "3m 04s");
+        let noon = 1_796_818_314.0;
+        let midnight = day_start(noon);
+        assert!(midnight <= noon && noon - midnight < 86_400.0);
+        assert!(timestamp(midnight).ends_with("00:00:00"));
+        assert_eq!(date(midnight), date(noon));
     }
 }

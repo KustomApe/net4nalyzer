@@ -9,6 +9,7 @@ mod info;
 mod security;
 mod trace;
 mod traffic;
+mod uptime;
 
 use net4nalyzer_traffic::info::{ConnectionType, NetworkInfo};
 use rune::El;
@@ -22,6 +23,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::Bandwidth => traffic::bandwidth(s, p),
         Section::SpeedTest => traffic::speed_test(s, p),
         Section::Latency => traffic::latency(s, p),
+        Section::Uptime => uptime::view(s, p),
         Section::Trace => trace::view(s, p),
         Section::Dns => dns::view(s, p),
         Section::WiFi => traffic::wifi(s, p),

@@ -32,9 +32,27 @@ pub fn script(e: &SecurityEvent) -> String {
     s
 }
 
+/// A notification that isn't a security event (a recovery, a usage alert).
+pub fn text_script(title: &str, body: &str) -> String {
+    format!(
+        "display notification {} with title {} subtitle {}",
+        quoted(body),
+        quoted("Net4nalyzer"),
+        quoted(title)
+    )
+}
+
+/// Posts a plain notification without waiting for it.
+pub fn post_text(title: &str, body: &str) {
+    run(text_script(title, body));
+}
+
 /// Posts the notification without waiting for it.
 pub fn post(e: &SecurityEvent) {
-    let script = script(e);
+    run(script(e));
+}
+
+fn run(script: String) {
     std::thread::spawn(move || {
         let _ = std::process::Command::new("/usr/bin/osascript")
             .arg("-e")
