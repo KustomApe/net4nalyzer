@@ -7,13 +7,22 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use net4nalyzer_common::{format, store};
 use net4nalyzer_devices::{self as devices, AlertCategory, AlertSeverity, DeviceAlert, DeviceBook};
 use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
 use net4nalyzer_security::events::{EventKind, SecurityEvent, Severity};
 use net4nalyzer_traffic::{
-    apps, bandwidth::BandwidthSampler, dns, dns::RecordType, info, latency::LatencyMonitor,
-    speedtest, traceroute::Tracer, wifi::WiFiMonitor,
+    apps,
+    bandwidth::BandwidthSampler,
+    connectivity::{Change, ConnectivityLog, Observation},
+    dns,
+    dns::RecordType,
+    info, latency,
+    latency::LatencyMonitor,
+    speedtest,
+    traceroute::Tracer,
+    wifi::WiFiMonitor,
 };
 use net4nalyzer_ui::{Command, Ui};
 use rune::{AppHandle, Tray};
@@ -93,7 +102,11 @@ fn every(period: Duration, mut f: impl FnMut() + Send + 'static) {
 }
 
 impl Workers {
-    pub fn start(handle: AppHandle<Ui>, book: Arc<Mutex<DeviceBook>>) -> Workers {
+    pub fn start(
+        handle: AppHandle<Ui>,
+        book: Arc<Mutex<DeviceBook>>,
+        connectivity: Arc<Mutex<ConnectivityLog>>,
+    ) -> Workers {
         let gateway: Arc<Mutex<Option<String>>> = Arc::default();
         let listeners: Arc<Mutex<Vec<Listener>>> = Arc::default();
 
@@ -120,13 +133,47 @@ impl Workers {
             let gateway = gateway.clone();
             let mut monitor = LatencyMonitor::new();
             let mut last_gateway = None;
+            let mut round: u64 = 0;
             every(Duration::from_secs(2), move || {
                 let gw = gateway.lock().unwrap().clone();
                 if gw != last_gateway {
                     monitor.set_gateway(gw.as_deref());
-                    last_gateway = gw;
+                    last_gateway = gw.clone();
                 }
-                monitor.tick();
+                let new = monitor.tick();
+                round += 1;
+                // The connection history: every round, with a DNS check every 10 s while the
+                // internet answers.
+                let ok = |label: &str| new.iter().any(|p| p.target == label && p.rtt.is_some());
+                let internet = new
+                    .iter()
+                    .any(|p| p.target != latency::ROUTER_LABEL && p.rtt.is_some());
+                let dns_ok = (internet && round.is_multiple_of(5)).then(|| {
+                    info::dns_servers().first().is_none_or(|server| {
+                        dns::query(server, "www.apple.com", 1, Duration::from_secs(2)).ok()
+                    })
+                });
+                let obs = Observation {
+                    connected: gw.is_some() || internet,
+                    gateway: gw.as_ref().map(|_| ok(latency::ROUTER_LABEL)),
+                    internet,
+                    dns: dns_ok,
+                };
+                let change = connectivity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .observe(store::now(), obs);
+                if let Some(Change::Ended(o)) = &change {
+                    notify::post_text(
+                        "インターネット接続が復旧しました",
+                        &format!(
+                            "{}状態が {} 続きました（{} から）",
+                            o.kind.reach(),
+                            format::duration(o.duration(store::now())),
+                            format::time_of_day(o.start)
+                        ),
+                    );
+                }
                 let targets = monitor.targets().to_vec();
                 let points = monitor.points().to_vec();
                 let stats = monitor.stats();

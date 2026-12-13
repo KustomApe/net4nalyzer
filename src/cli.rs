@@ -8,6 +8,7 @@ use net4nalyzer_devices::{self as devices, DeviceBook};
 use net4nalyzer_security::audit::{Auditor, Group, Status};
 use net4nalyzer_security::connections::ConnectionWatcher;
 use net4nalyzer_security::events::EventLog;
+use net4nalyzer_traffic::connectivity::ConnectivityLog;
 use net4nalyzer_traffic::{
     apps, bandwidth::BandwidthSampler, dns, info, latency, speedtest, traceroute, wifi,
 };
@@ -24,6 +25,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "ping [HOST…]",
         "Round-trip time to the router, 1.1.1.1 and 8.8.8.8 (or HOSTs)",
+    ),
+    (
+        "uptime [DAYS]",
+        "Connection history recorded by the app: uptime and outages (default 7 days)",
     ),
     (
         "trace HOST [ROUNDS]",
@@ -82,7 +87,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -111,6 +116,10 @@ pub fn run(args: &[String]) -> i32 {
         "info" => info_cmd(as_json),
         "bandwidth" => bandwidth(rest.first().and_then(|s| s.parse().ok()).unwrap_or(10)),
         "ping" => ping(rest),
+        "uptime" => uptime(
+            rest.first().and_then(|s| s.parse().ok()).unwrap_or(7),
+            as_json,
+        ),
         "trace" => match rest.first() {
             Some(host) => trace(
                 host,
@@ -286,6 +295,42 @@ fn ping(hosts: &[&str]) -> i32 {
             format::ms(s.min),
             format::ms(s.jitter),
             s.loss_percent
+        );
+    }
+    0
+}
+
+fn uptime(days: u32, as_json: bool) -> i32 {
+    let log = ConnectivityLog::load();
+    let now = net4nalyzer_common::store::now();
+    let from = now - f64::from(days.max(1)) * 86_400.0;
+    let outages = log.outages_between(from, now + 1.0, now);
+    let up = log.uptime(from, now + 1.0, now);
+    if as_json {
+        json(&serde_json::json!({
+            "days": days,
+            "uptime_percent": up,
+            "watched_seconds": log.watched(from, now + 1.0),
+            "down_seconds": log.down(from, now + 1.0, now),
+            "outages": outages,
+        }));
+        return 0;
+    }
+    row(
+        &format!("Uptime ({days} d)"),
+        up.map_or("— (the app wasn't running)".into(), |v| {
+            format!("{v:.3}%")
+        }),
+    );
+    row("Watched", format::duration(log.watched(from, now + 1.0)));
+    row("Outages", outages.len().to_string());
+    for o in outages {
+        println!(
+            "  {}  {:>9}  {:?}{}",
+            format::timestamp(o.start),
+            format::duration(o.duration(now)),
+            o.kind,
+            if o.end.is_none() { "  (ongoing)" } else { "" }
         );
     }
     0

@@ -194,27 +194,25 @@ mod tests {
 
     #[test]
     fn history_round_trip() {
-        let dir = std::env::temp_dir().join(format!("n4n-speed-{}", std::process::id()));
-        // SAFETY: only this test touches NET4NALYZER_DATA_DIR in this crate's tests.
-        unsafe { std::env::set_var("NET4NALYZER_DATA_DIR", &dir) };
-        let mut h = SpeedTestHistory::load();
-        assert!(h.results().is_empty());
-        for i in 0..(MAX_HISTORY + 3) {
-            h.push(parse_result(SAMPLE, T0 + i as f64).unwrap())
-                .unwrap();
-        }
-        assert_eq!(h.results().len(), MAX_HISTORY);
-        assert_eq!(h.results()[0].date, T0 + 3.0);
-        let reloaded = SpeedTestHistory::load();
-        assert_eq!(reloaded, h);
-        assert_eq!(
-            reloaded.latest().unwrap().date,
-            T0 + (MAX_HISTORY + 2) as f64
-        );
-        let mut h = reloaded;
-        h.clear().unwrap();
-        assert!(SpeedTestHistory::load().results().is_empty());
-        let _ = std::fs::remove_dir_all(dir);
+        crate::testutil::with_temp_store("speed", || {
+            let mut h = SpeedTestHistory::load();
+            assert!(h.results().is_empty());
+            for i in 0..(MAX_HISTORY + 3) {
+                h.push(parse_result(SAMPLE, T0 + i as f64).unwrap())
+                    .unwrap();
+            }
+            assert_eq!(h.results().len(), MAX_HISTORY);
+            assert_eq!(h.results()[0].date, T0 + 3.0);
+            let reloaded = SpeedTestHistory::load();
+            assert_eq!(reloaded, h);
+            assert_eq!(
+                reloaded.latest().unwrap().date,
+                T0 + (MAX_HISTORY + 2) as f64
+            );
+            let mut h = reloaded;
+            h.clear().unwrap();
+            assert!(SpeedTestHistory::load().results().is_empty());
+        });
     }
 
     #[test]
