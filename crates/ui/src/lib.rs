@@ -164,6 +164,8 @@ pub enum Command {
     RefreshPortMaps,
     /// Run the STUN NAT test and the IPv6 test.
     TestNat,
+    /// Look for rogue DHCP servers and router advertisements now.
+    CheckRogue,
     /// Check one monitor (or all) now.
     CheckMonitors(Option<String>),
 
@@ -240,6 +242,13 @@ impl Default for RoutesState {
             table: 0,
         }
     }
+}
+
+/// Rogue DHCP / router advertisement / captive portal check.
+#[derive(Default)]
+pub struct RogueState {
+    pub running: bool,
+    pub report: Option<net4nalyzer_traffic::rogue::RogueReport>,
 }
 
 /// NAT type and the IPv6 test, run at start and on request.
@@ -385,6 +394,7 @@ pub struct Ui {
     pub dns: DnsState,
     pub portmap: PortMapState,
     pub nat: NatState,
+    pub rogue: RogueState,
     pub routes: RoutesState,
     /// Endpoint monitors and their history, shared with the worker that checks them.
     pub monitors: Arc<Mutex<MonitorBook>>,
@@ -431,6 +441,7 @@ impl Ui {
             portmap: PortMapState::default(),
             nat: NatState::default(),
             routes: RoutesState::default(),
+            rogue: RogueState::default(),
             monitors: Arc::new(Mutex::new(MonitorBook::in_memory())),
             monitor_form: MonitorForm::default(),
             connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),

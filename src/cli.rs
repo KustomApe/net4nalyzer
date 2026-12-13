@@ -72,6 +72,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "The routing tables, the ARP/NDP neighbour tables, or VPNs and tunnels",
     ),
     (
+        "lan-check",
+        "Rogue DHCP servers, router advertisements from new routers, and captive portals",
+    ),
+    (
         "nat",
         "NAT type (STUN), carrier-grade NAT, and the IPv6 test (reachability, preference, MTU)",
     ),
@@ -115,7 +119,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, monitors, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, lan-check, monitors, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -170,6 +174,7 @@ pub fn run(args: &[String]) -> i32 {
         "geoip" => geoip_cmd(rest, as_json),
         "routes" => routes_cmd(rest.first().copied(), as_json),
         "nat" => nat_cmd(as_json),
+        "lan-check" => lan_check_cmd(as_json),
         "portmap" => portmap_cmd(as_json),
         "apps" => apps_cmd(),
         "scan" => scan(as_json),
@@ -732,6 +737,78 @@ fn wifi_scan_cmd(as_json: bool) -> i32 {
         println!("    {}", r.reason());
     }
     0
+}
+
+fn lan_check_cmd(as_json: bool) -> i32 {
+    use net4nalyzer_traffic::rogue::{self, Captive};
+    let mut memory = rogue::RouterMemory::load();
+    let r = rogue::check(&mut memory);
+    let rogue_dhcp = r.dhcp.iter().any(|d| d.rogue());
+    if as_json {
+        json(&r);
+        return i32::from(rogue_dhcp || !r.new_routers.is_empty());
+    }
+    row(
+        "Captive portal",
+        match &r.captive {
+            Captive::Open => "none".to_owned(),
+            Captive::Portal { redirect } => format!(
+                "YES{}",
+                redirect
+                    .as_ref()
+                    .map(|u| format!(" ({u})"))
+                    .unwrap_or_default()
+            ),
+            Captive::Unknown(e) => e.clone(),
+        },
+    );
+    for d in &r.dhcp {
+        let servers = d
+            .servers
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} [{}{}]",
+                    s.server,
+                    s.kind,
+                    s.router
+                        .as_ref()
+                        .map(|g| format!(", gateway {g}"))
+                        .unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        row(
+            &format!("DHCP ({})", d.interface),
+            match (d.rogue(), &d.error) {
+                (true, _) => format!("ROGUE? {} servers: {servers}", d.servers.len()),
+                (false, Some(e)) if d.servers.is_empty() => e.clone(),
+                _ => servers,
+            },
+        );
+    }
+    for x in &r.routers {
+        row(
+            &format!("RA router ({})", x.interface),
+            format!("{} {}", x.address, x.mac.as_deref().unwrap_or("")),
+        );
+    }
+    for n in &r.new_routers {
+        row(
+            "NEW router",
+            format!(
+                "{} on {}{}",
+                n.router.address,
+                n.router.interface,
+                n.previous_mac
+                    .as_ref()
+                    .map(|m| format!(" (was {m})"))
+                    .unwrap_or_default()
+            ),
+        );
+    }
+    i32::from(rogue_dhcp || !r.new_routers.is_empty())
 }
 
 fn monitors_cmd(check_now: bool, as_json: bool) -> i32 {
