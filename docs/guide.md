@@ -63,6 +63,8 @@ net4nalyzer                 ウィンドウとメニューバー項目を開く
 net4nalyzer info            接続・アドレス・DNS・DHCP リース・グローバル IP
 net4nalyzer bandwidth [秒]  現在の下り・上り速度 (既定 10 秒)
 net4nalyzer ping [ホスト…]  ルーター・1.1.1.1・8.8.8.8 (またはホスト) への遅延
+net4nalyzer watch [bandwidth|ping|wifi] [--interval 秒] [--count 回]  一定間隔で計測して 1 行ずつ出力 (--json で JSON Lines)
+net4nalyzer metrics [--serve] [--port N]  Prometheus 形式のメトリクス (--serve で 127.0.0.1:9877/metrics を公開)
 net4nalyzer lan-check          不正な DHCP サーバー・新しいルーター広告・キャプティブポータル (見つかれば終了コード 1)
 net4nalyzer monitors [check]   死活監視の状態 (check で今すぐ確認、ダウンがあれば終了コード 1)
 net4nalyzer geoip ADDRESS...  IP アドレスの国・AS・組織

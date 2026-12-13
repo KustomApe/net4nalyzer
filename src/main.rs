@@ -1,6 +1,7 @@
 //! Net4nalyzer: the window, the menu bar item and the background measurements, or a CLI command.
 
 mod cli;
+mod export;
 mod notify;
 mod preview;
 mod workers;
