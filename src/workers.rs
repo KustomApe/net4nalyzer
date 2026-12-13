@@ -13,6 +13,7 @@ use net4nalyzer_devices::{self as devices, AlertCategory, AlertSeverity, DeviceA
 use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
 use net4nalyzer_security::events::{EventKind, SecurityEvent, Severity};
+use net4nalyzer_security::geoip;
 use net4nalyzer_traffic::{
     apps, bandwidth,
     bandwidth::BandwidthSampler,
@@ -76,6 +77,7 @@ pub struct Workers {
     audit: Sender<()>,
     baseline: Sender<()>,
     connections_on: Arc<AtomicBool>,
+    geo_watch: Arc<Mutex<geoip::GeoWatch>>,
     devices: Sender<DeviceJob>,
     speed_running: Arc<AtomicBool>,
     trace: Sender<Option<String>>,
@@ -272,12 +274,32 @@ impl Workers {
         // Connections every five seconds while enabled.
         let (baseline, baseline_rx) = mpsc::channel::<()>();
         let connections_on = Arc::new(AtomicBool::new(true));
+        let geo_watch = Arc::new(Mutex::new(geoip::GeoWatch::load()));
+
+        // GeoIP database: loaded (downloaded when older than a week) at start and checked daily.
+        {
+            let handle = handle.clone();
+            thread::spawn(move || {
+                loop {
+                    let ok = geoip::prepare();
+                    let at = geoip::downloaded_at()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs_f64());
+                    handle.update(move |ui, _| {
+                        ui.geo_ready = ok;
+                        ui.geo_updated = at;
+                    });
+                    thread::sleep(Duration::from_secs(if ok { 86_400 } else { 3_600 }));
+                }
+            });
+        }
         let first_poll = Arc::new(AtomicBool::new(false));
         {
             let handle = handle.clone();
             let on = connections_on.clone();
             let listeners = listeners.clone();
             let first_poll = first_poll.clone();
+            let geo_watch = geo_watch.clone();
             let mut watcher = ConnectionWatcher::new();
             every(Duration::from_secs(5), move || {
                 while baseline_rx.try_recv().is_ok() {
@@ -289,7 +311,11 @@ impl Workers {
                 if let Some(mut snap) = watcher.poll() {
                     *listeners.lock().unwrap() = snap.listeners.clone();
                     first_poll.store(true, Ordering::Release);
-                    let events = std::mem::take(&mut snap.new_events);
+                    let mut events = std::mem::take(&mut snap.new_events);
+                    let watch = geo_watch.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if !watch.is_empty() {
+                        events.extend(geo_events(&snap, &watch));
+                    }
                     handle.update(move |ui, _| {
                         ui.connections = Some(snap);
                         record(ui, events);
@@ -397,6 +423,7 @@ impl Workers {
             audit,
             baseline,
             connections_on,
+            geo_watch,
             devices: devices_tx,
             speed_running: Arc::new(AtomicBool::new(false)),
             trace: trace_tx,
@@ -451,6 +478,10 @@ impl Workers {
                 let _ = self.baseline.send(());
             }
             Command::SetConnectionsEnabled(on) => self.connections_on.store(on, Ordering::Relaxed),
+            Command::SetGeoWatch(w) => {
+                w.save();
+                *self.geo_watch.lock().unwrap_or_else(|e| e.into_inner()) = w;
+            }
             Command::ScanDevices => {
                 let _ = self.devices.send(DeviceJob::Scan);
             }
@@ -552,6 +583,40 @@ pub fn dns_event(f: &dns::Finding) -> SecurityEvent {
     };
     SecurityEvent::new(EventKind::Dns, severity, f.title(), f.detail())
         .with_key(format!("dns-{kind}-{}", f.resolver().address), 86_400.0)
+}
+
+/// Connections to a watched country or AS, once a day per address.
+pub fn geo_events(
+    snap: &connections::ConnectionsSnapshot,
+    watch: &geoip::GeoWatch,
+) -> Vec<SecurityEvent> {
+    let mut seen = std::collections::HashSet::new();
+    snap.connections
+        .iter()
+        .filter(|c| c.scope() == net4nalyzer_security::scope::AddressScope::Internet)
+        .filter(|c| seen.insert(c.remote_address.clone()))
+        .filter_map(|c| {
+            let info = geoip::lookup(&c.remote_address)?;
+            let why = watch.hit(&info)?;
+            Some(
+                SecurityEvent::new(
+                    EventKind::Connection,
+                    Severity::Warning,
+                    format!("警告対象 ({why}) への通信: {}", c.process),
+                    format!(
+                        "{} ({}) が {}:{} ({} · {}) と通信しています。",
+                        c.process,
+                        c.pid,
+                        c.remote_address,
+                        c.remote_port,
+                        geoip::country_name(&info.country),
+                        info.as_label()
+                    ),
+                )
+                .with_key(format!("geo-{}", c.remote_address), 86_400.0),
+            )
+        })
+        .collect()
 }
 
 pub fn route_event(c: &routes::RouteChange) -> SecurityEvent {

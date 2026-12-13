@@ -1,7 +1,8 @@
 //! Listening ports and live connections, refreshed every five seconds.
 
 use net4nalyzer_common::format;
-use net4nalyzer_security::connections::{Listener, NetConnection};
+use net4nalyzer_security::connections::{ConnectionsSnapshot, Listener, NetConnection};
+use net4nalyzer_security::geoip;
 use net4nalyzer_security::scope::{AddressScope, remote_access_name, suspicious_name};
 use net4nalyzer_security::signing::SigningStatus;
 use rune::{El, col, row, spacer};
@@ -31,6 +32,116 @@ fn notable(c: &NetConnection) -> bool {
         || c.is_suspicious_port()
         || (c.scope() == AddressScope::Internet
             && matches!(c.signing, SigningStatus::Unsigned | SigningStatus::Invalid))
+}
+
+fn save_watch(s: &mut Ui) {
+    let w = geoip::GeoWatch::parse(&s.view.geo_watch.text);
+    s.view.geo_watch = rune::TextEdit::new(w.text());
+    s.geo_watch = w.clone();
+    s.send(Command::SetGeoWatch(w));
+}
+
+/// Internet connections grouped by AS, and the country / AS watch list.
+fn geo_card(s: &Ui, p: &Palette, snap: &ConnectionsSnapshot) -> El {
+    let mut c = card(p, Some("国・AS 別"));
+    if !s.geo_ready {
+        return c.child(para(
+            "IP アドレスの国・AS データベース (IPtoASN、約 11 MB) を準備しています。初回はダウンロードが必要です。",
+            theme::CAPTION,
+            p.secondary,
+        ));
+    }
+    // asn → (info, connections, peers, bytes)
+    let mut groups: Vec<(geoip::AsInfo, usize, std::collections::HashSet<&str>, f64)> = Vec::new();
+    for conn in snap
+        .connections
+        .iter()
+        .filter(|c| c.scope() == AddressScope::Internet)
+    {
+        let Some(g) = geoip::lookup(&conn.remote_address) else {
+            continue;
+        };
+        let bytes = conn.bytes_in + conn.bytes_out;
+        match groups.iter_mut().find(|x| x.0.asn == g.asn) {
+            Some(x) => {
+                x.1 += 1;
+                x.2.insert(&conn.remote_address);
+                x.3 += bytes;
+            }
+            None => groups.push((g, 1, [conn.remote_address.as_str()].into(), bytes)),
+        }
+    }
+    groups.sort_by(|a, b| b.1.cmp(&a.1).then(b.3.total_cmp(&a.3)));
+    let rows: Vec<Vec<El>> = groups
+        .iter()
+        .take(20)
+        .map(|(g, n, peers, bytes)| {
+            let hit = s.geo_watch.hit(g).is_some();
+            vec![
+                label(
+                    geoip::country_name(&g.country),
+                    theme::BODY,
+                    if hit { p.bad } else { p.text },
+                ),
+                cell_num(p, format!("AS{}", g.asn)),
+                cell_text(p, g.org.clone()),
+                cell_num(p, n.to_string()),
+                cell_num(p, peers.len().to_string()),
+                cell_num(p, format::bytes(*bytes)),
+            ]
+        })
+        .collect();
+    c = if rows.is_empty() {
+        c.child(para(
+            "インターネットとの接続はありません。",
+            theme::BODY,
+            p.secondary,
+        ))
+    } else {
+        c.child(table(
+            p,
+            &[
+                column("国", 110.0),
+                column_right("AS 番号", 90.0),
+                column_rest("組織"),
+                column_right("接続", 60.0),
+                column_right("相手", 60.0),
+                column_right("通信量", 100.0),
+            ],
+            rows,
+        ))
+    };
+    c.child(divider(p))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(label("警告する国・AS", theme::BODY, p.secondary))
+                .child(submit_field(
+                    p,
+                    "geo-watch",
+                    &s.view.geo_watch,
+                    "例: CN, RU, AS4134",
+                    280.0,
+                    |s: &mut Ui| &mut s.view.geo_watch,
+                    |s: &mut Ui, _| save_watch(s),
+                ))
+                .child(button(p, "geo-watch-save", "保存", true, true, |s: &mut Ui, _| {
+                    save_watch(s)
+                })),
+        )
+        .child(para(
+            format!(
+                "国コード (2 文字) か AS 番号をカンマ区切りで指定すると、その相手との通信をセキュリティログに警告として記録し通知します。国は AS の登録国です。データベースは IPtoASN (パブリックドメイン) を週 1 回更新し、オフラインで引きます{}。",
+                s.geo_updated
+                    .map(|t| format!(" (最終更新 {})", format::date(t)))
+                    .unwrap_or_default()
+            ),
+            theme::CAPTION,
+            p.secondary,
+        ))
 }
 
 pub fn view(s: &Ui, p: &Palette) -> El {
@@ -258,6 +369,17 @@ pub fn view(s: &Ui, p: &Palette) -> El {
                     &c.remote_port.to_string(),
                     &c.local_port.to_string(),
                     snap.remote_name(&c.remote_address).unwrap_or(""),
+                    &geoip::lookup(&c.remote_address)
+                        .map(|g| {
+                            format!(
+                                "{} {} AS{} {}",
+                                g.country,
+                                geoip::country_name(&g.country),
+                                g.asn,
+                                g.org
+                            )
+                        })
+                        .unwrap_or_default(),
                 ],
             )
         })
@@ -280,14 +402,14 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         conn_card = conn_card.child(table(
             p,
             &[
-                column("方向", 50.0),
-                column("プロセス", 150.0),
+                column("方向", 40.0),
+                column("プロセス", 120.0),
                 column_rest("相手"),
-                column("範囲", 90.0),
-                column("サービス", 110.0),
-                column("状態", 70.0),
-                column_right("受信 / 送信", 140.0),
-                column("署名", 120.0),
+                column("範囲", 80.0),
+                column("サービス", 80.0),
+                column("状態", 64.0),
+                column_right("受信 / 送信", 130.0),
+                column("署名", 100.0),
             ],
             conns
                 .iter()
@@ -301,18 +423,54 @@ pub fn view(s: &Ui, p: &Palette) -> El {
                     } else {
                         p.secondary
                     };
-                    let peer = match snap
+                    let name = snap
                         .remote_name(&c.remote_address)
-                        .filter(|n| !n.is_empty())
-                    {
-                        Some(n) => col()
+                        .filter(|n| !n.is_empty());
+                    let geo = (c.scope() == AddressScope::Internet)
+                        .then(|| geoip::lookup(&c.remote_address))
+                        .flatten();
+                    let watched = geo.as_ref().and_then(|g| s.geo_watch.hit(g));
+                    let peer = if name.is_none() && geo.is_none() {
+                        label(
+                            format!("{}:{}", c.remote_address, c.remote_port),
+                            theme::NUM,
+                            p.text,
+                        )
+                        .truncate()
+                    } else {
+                        let sub = [
+                            name.map(str::to_owned),
+                            geo.as_ref().map(|g| {
+                                format!("{} · {}", geoip::country_name(&g.country), g.as_label())
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        col()
+                            .w_full()
                             .min_w(0.0)
-                            .child(cell_num(
-                                p,
-                                format!("{}:{}", c.remote_address, c.remote_port),
-                            ))
-                            .child(label(n, theme::CAPTION, p.secondary).truncate()),
-                        None => cell_num(p, format!("{}:{}", c.remote_address, c.remote_port)),
+                            .child(
+                                label(
+                                    format!("{}:{}", c.remote_address, c.remote_port),
+                                    theme::NUM,
+                                    p.text,
+                                )
+                                .truncate(),
+                            )
+                            .child(
+                                label(
+                                    sub,
+                                    theme::CAPTION,
+                                    if watched.is_some() {
+                                        p.bad
+                                    } else {
+                                        p.secondary
+                                    },
+                                )
+                                .truncate(),
+                            )
                     };
                     let service = if c.is_suspicious_port() {
                         label(
@@ -369,5 +527,6 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         .child(head)
         .child(controls)
         .child(listen_card)
+        .child(geo_card(s, p, snap))
         .child(conn_card)
 }

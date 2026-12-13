@@ -127,6 +127,11 @@ pub fn state() -> Ui {
         ui.dns.encrypted = Some(encrypted);
     }
 
+    ui.geo_ready = net4nalyzer_security::geoip::prepare();
+    ui.geo_updated = Some(net4nalyzer_common::store::now());
+    ui.geo_watch = net4nalyzer_security::geoip::GeoWatch::parse("RU, AS4134");
+    ui.view.geo_watch = rune::TextEdit::new(ui.geo_watch.text());
+    ui.view.connection_filter = 2;
     let mut watcher = ConnectionWatcher::new();
     if let Some(mut snap) = watcher.poll() {
         snap.new_events.clear();
