@@ -60,6 +60,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Nearby Wi-Fi networks, channel crowding and the recommended channel per band",
     ),
     (
+        "nat",
+        "NAT type (STUN), carrier-grade NAT, and the IPv6 test (reachability, preference, MTU)",
+    ),
+    (
         "portmap",
         "The router's UPnP port mappings, external address (UPnP / NAT-PMP) and PCP",
     ),
@@ -99,7 +103,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -150,6 +154,7 @@ pub fn run(args: &[String]) -> i32 {
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
+        "nat" => nat_cmd(as_json),
         "portmap" => portmap_cmd(as_json),
         "apps" => apps_cmd(),
         "scan" => scan(as_json),
@@ -711,6 +716,59 @@ fn wifi_scan_cmd(as_json: bool) -> i32 {
         );
         println!("    {}", r.reason());
     }
+    0
+}
+
+fn nat_cmd(as_json: bool) -> i32 {
+    use net4nalyzer_traffic::nat;
+    let net = info::read();
+    let (stun, v6, pm) = std::thread::scope(|s| {
+        let v6 = s.spawn(|| nat::ipv6_test(net.local_ipv6.as_deref()));
+        let pm = s.spawn(|| net4nalyzer_devices::portmap::read(net.gateway.as_deref()));
+        (
+            nat::stun_test(),
+            v6.join().unwrap_or_default(),
+            pm.join().unwrap_or_default(),
+        )
+    });
+    let wan = pm.external_ip.as_deref().and_then(|w| w.parse().ok());
+    let cg = nat::cgnat(wan, stun.public_ip(), pm.wan_missing);
+    if as_json {
+        json(&serde_json::json!({"nat": stun, "cgnat": cg, "ipv6": v6}));
+        return 0;
+    }
+    row("NAT type", stun.nat_type.label());
+    for (server, a) in &stun.mapped {
+        row("  seen by", format!("{a} ({server})"));
+    }
+    row(
+        "CGNAT",
+        match &cg {
+            nat::Cgnat::Yes(w) => format!("yes — {w}"),
+            nat::Cgnat::No(_) => "no".into(),
+            nat::Cgnat::Unknown => "unknown".into(),
+        },
+    );
+    let ms = |v: Option<f64>| v.map_or("unreachable".into(), |v| format!("{v:.0} ms"));
+    row(
+        "IPv6 address",
+        if v6.has_global { "global" } else { "none" },
+    );
+    row("IPv6-only site", ms(v6.v6_ms));
+    row("IPv4-only site", ms(v6.v4_ms));
+    if let Some(p) = v6.prefers_v6 {
+        row("Preferred", if p { "IPv6" } else { "IPv4" });
+    }
+    if let Some(m) = v6.mtu_v4 {
+        row(
+            "Path MTU v4",
+            format!("{m} ({})", v6.mtu_v4_source.as_deref().unwrap_or("?")),
+        );
+    }
+    if let Some(m) = v6.mtu_v6 {
+        row("Path MTU v6", format!("{m} (MSS)"));
+    }
+    println!("\n{}", v6.verdict().1);
     0
 }
 

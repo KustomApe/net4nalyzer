@@ -60,6 +60,150 @@ fn expiry(at: f64) -> String {
     }
 }
 
+fn ms(v: Option<f64>) -> Option<String> {
+    Some(v.map_or("到達できません".to_owned(), |v| format!("{v:.0} ms")))
+}
+
+/// NAT type (STUN), CGNAT and the IPv6 test.
+fn nat_card(s: &Ui, p: &Palette) -> El {
+    use net4nalyzer_traffic::nat::{self, Cgnat, NatType};
+    let st = &s.nat;
+    let mut c = card(p, Some("NAT と IPv6")).child(
+        row()
+            .w_full()
+            .center_y()
+            .child(label(
+                "STUN でルーターの NAT の動作を、IPv6 のみ・IPv4 のみのサイトへの接続で IPv6 の状態を調べます。",
+                theme::CAPTION,
+                p.secondary,
+            ).grow(1.0))
+            .child(button(
+                p,
+                "nat-test",
+                if st.running { "テスト中…" } else { "再テスト" },
+                false,
+                !st.running,
+                |s: &mut Ui, _| s.send(Command::TestNat),
+            )),
+    );
+    if let Some(r) = &st.nat {
+        let tint = match r.nat_type {
+            NatType::Symmetric | NatType::Blocked => p.warn,
+            _ => p.good,
+        };
+        let public = r.public_ip();
+        let pm = s.portmap.report.as_ref();
+        let wan = pm
+            .and_then(|r| r.external_ip.as_deref())
+            .and_then(|w| w.parse().ok());
+        let verdict = nat::cgnat(wan, public, pm.is_some_and(|r| r.wan_missing));
+        let mapped = r
+            .mapped
+            .iter()
+            .map(|(server, a)| format!("{} ({})", a, server.split(':').next().unwrap_or(server)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        c = c
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(label("NAT の種類", theme::BODY, p.secondary))
+                    .child(spacer())
+                    .child(badge(r.nat_type.label(), tint, rune::Color::WHITE)),
+            )
+            .child(para(r.nat_type.advice(), theme::CAPTION, p.secondary))
+            .child(info_row(
+                p,
+                "外から見たアドレス",
+                (!mapped.is_empty()).then_some(mapped),
+            ))
+            .child(info_row(
+                p,
+                "フィルタリング",
+                Some(if r.filtering_tested {
+                    "テスト済み (RFC 5780 対応サーバー)".to_owned()
+                } else {
+                    "未テスト (対応サーバーが応答せず、コーン型の細分は不明)".to_owned()
+                }),
+            ))
+            .child(info_row(
+                p,
+                "CGNAT (キャリアグレード NAT)",
+                Some(match &verdict {
+                    Cgnat::Yes(_) => "あり".to_owned(),
+                    Cgnat::No(_) => "なし".to_owned(),
+                    Cgnat::Unknown => "不明 (ルーターの WAN アドレスを取得できません)".to_owned(),
+                }),
+            ));
+        if let Cgnat::Yes(why) | Cgnat::No(why) = &verdict {
+            c = c.child(para(why.clone(), theme::CAPTION, p.secondary));
+        }
+    }
+    if let Some(v6) = &st.ipv6 {
+        let (good, text) = v6.verdict();
+        c = c
+            .child(divider(p))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(label("IPv6", theme::BODY, p.secondary))
+                    .child(spacer())
+                    .child(badge(
+                        if !v6.has_global {
+                            "IPv4 のみ"
+                        } else if good {
+                            "正常"
+                        } else {
+                            "問題あり"
+                        },
+                        if good { p.good } else { p.warn },
+                        rune::Color::WHITE,
+                    )),
+            )
+            .child(para(text, theme::CAPTION, p.secondary))
+            .child(info_row(p, "IPv6 のみのサイトへの接続", ms(v6.v6_ms)))
+            .child(info_row(p, "IPv4 のみのサイトへの接続", ms(v6.v4_ms)))
+            .child(info_row(
+                p,
+                "優先されるのは",
+                v6.prefers_v6
+                    .map(|v6| if v6 { "IPv6" } else { "IPv4" }.to_owned()),
+            ))
+            .child(info_row(
+                p,
+                "経路 MTU (IPv4)",
+                v6.mtu_v4.map(|m| {
+                    format!(
+                        "{m} バイト{}",
+                        if v6.mtu_v4_source.as_deref() == Some("MSS") {
+                            " (TCP MSS から推定)"
+                        } else {
+                            ""
+                        }
+                    ) + if m < 1500 {
+                        " · トンネル方式 (PPPoE・MAP-E など) で小さくなっています"
+                    } else {
+                        ""
+                    }
+                }),
+            ))
+            .child(info_row(
+                p,
+                "経路 MTU (IPv6)",
+                v6.mtu_v6.map(|m| format!("{m} バイト (TCP MSS から推定)")),
+            ));
+    } else if st.running {
+        c = c.child(para(
+            "IPv6 と経路 MTU をテストしています (10 秒ほど)…",
+            theme::CAPTION,
+            p.secondary,
+        ));
+    }
+    c
+}
+
 pub fn view(s: &Ui, p: &Palette) -> El {
     let Some(i) = &s.info else {
         return para("読み込み中…", theme::BODY, p.secondary);
@@ -116,6 +260,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
                     )),
             ),
     );
+    page = page.child(nat_card(s, p));
     let mut dns = card(p, Some("DNS サーバー"));
     if i.dns_servers.is_empty() {
         dns = dns.child(label("—", theme::BODY, p.secondary));
