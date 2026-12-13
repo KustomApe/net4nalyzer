@@ -305,7 +305,13 @@ impl Ui {
     }
 }
 
-fn sidebar(s: &Ui, p: &Palette) -> El {
+/// Room above the sidebar's title for the macOS traffic lights, which the full-size content view
+/// draws over the window's top-left corner (`titlebar_inset` is 0 in full screen).
+fn sidebar_top(titlebar_inset: f32) -> f32 {
+    if titlebar_inset > 0.0 { 40.0 } else { 14.0 }
+}
+
+fn sidebar(s: &Ui, p: &Palette, titlebar_inset: f32) -> El {
     let unread = s.log.unacknowledged_serious();
     let items = Section::ALL.iter().map(|&sec| {
         let selected = s.section == sec;
@@ -350,7 +356,7 @@ fn sidebar(s: &Ui, p: &Palette) -> El {
         .h_full()
         .fill(p.sidebar)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.separator)
-        .pt(14.0)
+        .pt(sidebar_top(titlebar_inset))
         .px(10.0)
         .pb(12.0)
         .gap(2.0)
@@ -389,7 +395,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         .w_full()
         .h_full()
         .fill(p.bg)
-        .child(sidebar(s, &p))
+        .child(sidebar(s, &p, cx.titlebar_inset()))
         .child(
             col()
                 .grow(1.0)
