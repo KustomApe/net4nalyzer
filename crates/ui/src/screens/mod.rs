@@ -3,6 +3,7 @@
 mod connections;
 mod dashboard;
 mod devices;
+mod dns;
 mod events;
 mod info;
 mod security;
@@ -22,6 +23,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::SpeedTest => traffic::speed_test(s, p),
         Section::Latency => traffic::latency(s, p),
         Section::Trace => trace::view(s, p),
+        Section::Dns => dns::view(s, p),
         Section::WiFi => traffic::wifi(s, p),
         Section::Apps => traffic::apps(s, p),
         Section::Devices => devices::view(s, p),

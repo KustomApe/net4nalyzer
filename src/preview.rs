@@ -9,7 +9,7 @@ use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::ConnectionWatcher;
 use net4nalyzer_security::events::EventLog;
 use net4nalyzer_traffic::{
-    apps, bandwidth::BandwidthSampler, info, latency::LatencyMonitor, speedtest,
+    apps, bandwidth::BandwidthSampler, dns, info, latency::LatencyMonitor, speedtest,
     traceroute::Tracer, wifi::WiFiMonitor,
 };
 use net4nalyzer_ui::Ui;
@@ -34,6 +34,20 @@ pub fn state() -> Ui {
         t.trace_mut().set_names(&names);
         Some(t.trace().clone())
     });
+    let dns_state = std::thread::spawn(|| {
+        let resolvers = dns::resolvers(&info::dns_servers());
+        let lookups: Vec<dns::Lookup> = resolvers
+            .iter()
+            .map(|r| {
+                let mut l = dns::query(&r.address, "www.apple.com", 1, Duration::from_secs(2));
+                l.server = format!("{} ({})", r.address, r.name);
+                l
+            })
+            .collect();
+        let scores = dns::compare(&resolvers, &dns::BENCH_NAMES[..4], 1);
+        let findings = dns::check_integrity(&resolvers);
+        (lookups, scores, findings, dns::encrypted_dns())
+    });
     for _ in 0..4 {
         sampler.sample();
         ui.wifi = wifi.poll();
@@ -48,6 +62,13 @@ pub fn state() -> Ui {
     ui.apps = apps.join().ok().flatten();
     ui.info = Some(net);
     ui.trace.trace = trace.join().ok().flatten();
+    if let Ok((lookups, scores, findings, encrypted)) = dns_state.join() {
+        ui.dns.lookups = lookups;
+        ui.dns.scores = scores;
+        ui.dns.findings = findings;
+        ui.dns.checked_at = Some(net4nalyzer_common::store::now());
+        ui.dns.encrypted = Some(encrypted);
+    }
 
     let mut watcher = ConnectionWatcher::new();
     if let Some(mut snap) = watcher.poll() {

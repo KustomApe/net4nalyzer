@@ -46,10 +46,11 @@ pub enum EventKind {
     Account,
     Persistence,
     Arp,
+    Dns,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 7] = [
+    pub const ALL: [EventKind; 8] = [
         EventKind::Device,
         EventKind::Connection,
         EventKind::Listener,
@@ -57,6 +58,7 @@ impl EventKind {
         EventKind::Account,
         EventKind::Persistence,
         EventKind::Arp,
+        EventKind::Dns,
     ];
 
     /// Japanese label.
@@ -69,6 +71,7 @@ impl EventKind {
             EventKind::Account => "アカウント・ログイン",
             EventKind::Persistence => "自動起動",
             EventKind::Arp => "なりすまし",
+            EventKind::Dns => "DNS",
         }
     }
 }
