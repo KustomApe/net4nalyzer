@@ -48,3 +48,5 @@ Put measurement and parsing in the backend crates with unit tests; keep rune out
 ## Packaging
 
 `scripts/bundle.sh` builds the release binary, stamps `VERSION` and the commit count into `packaging/Info.plist`, copies `packaging/AppIcon.icns` and signs the bundle (ad hoc by default, or with `IDENTITY` and the hardened runtime). `--out <dir>` puts the bundle elsewhere; the Homebrew formula uses it to build into its prefix. `scripts/package.sh` runs it and writes `dist/Net4nalyzer-macos-arm64.zip` and its SHA-256.
+
+The app icon is drawn in `packaging/icon.svg`. After editing it, run `scripts/icon.sh` (needs `rsvg-convert`: `brew install librsvg`) to regenerate `packaging/AppIcon.icns` and `packaging/icon.png`, and commit all three; builds use the committed `.icns`, so neither the release nor the Homebrew formula needs an SVG renderer.
