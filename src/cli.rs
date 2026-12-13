@@ -59,6 +59,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "wifi-scan",
         "Nearby Wi-Fi networks, channel crowding and the recommended channel per band",
     ),
+    (
+        "portmap",
+        "The router's UPnP port mappings, external address (UPnP / NAT-PMP) and PCP",
+    ),
     ("apps", "Per-process traffic right now"),
     ("scan", "Find devices on the local networks (~15 s)"),
     (
@@ -95,7 +99,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, wifi-scan, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -146,6 +150,7 @@ pub fn run(args: &[String]) -> i32 {
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
+        "portmap" => portmap_cmd(as_json),
         "apps" => apps_cmd(),
         "scan" => scan(as_json),
         "inspect" => match rest.first() {
@@ -705,6 +710,53 @@ fn wifi_scan_cmd(as_json: bool) -> i32 {
             format!("channel {}", r.best.channel),
         );
         println!("    {}", r.reason());
+    }
+    0
+}
+
+fn portmap_cmd(as_json: bool) -> i32 {
+    use net4nalyzer_devices::portmap;
+    let r = portmap::read(info::read().gateway.as_deref());
+    if as_json {
+        json(&r);
+        return 0;
+    }
+    match (&r.upnp, &r.upnp_error) {
+        (Some(g), None) => row(
+            "UPnP IGD",
+            format!("{} ({})", g.name.as_deref().unwrap_or("?"), g.service),
+        ),
+        (_, Some(e)) => row("UPnP IGD", e.clone()),
+        _ => {}
+    }
+    row("External IP", r.external().unwrap_or("—"));
+    row(
+        "NAT-PMP",
+        match (&r.natpmp, &r.natpmp_error) {
+            (Some(n), _) => format!("yes ({})", n.external_ip),
+            (_, Some(e)) => e.clone(),
+            _ => "—".into(),
+        },
+    );
+    row("PCP", if r.pcp { "yes" } else { "no" });
+    println!(
+        "\n{:>6} {:<4} {:<22} {:>9} description",
+        "ext", "prot", "to", "lease"
+    );
+    for m in &r.mappings {
+        println!(
+            "{:>6} {:<4} {:<22} {:>9} {}{}",
+            m.external_port,
+            m.protocol,
+            format!("{}:{}", m.internal_client, m.internal_port),
+            if m.lease_secs == 0 {
+                "forever".to_owned()
+            } else {
+                format!("{}s", m.lease_secs)
+            },
+            m.description,
+            m.risky().map(|r| format!("  [{r}!]")).unwrap_or_default()
+        );
     }
     0
 }

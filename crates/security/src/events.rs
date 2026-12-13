@@ -47,10 +47,11 @@ pub enum EventKind {
     Persistence,
     Arp,
     Dns,
+    PortMap,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 8] = [
+    pub const ALL: [EventKind; 9] = [
         EventKind::Device,
         EventKind::Connection,
         EventKind::Listener,
@@ -59,6 +60,7 @@ impl EventKind {
         EventKind::Persistence,
         EventKind::Arp,
         EventKind::Dns,
+        EventKind::PortMap,
     ];
 
     /// Japanese label.
@@ -72,6 +74,7 @@ impl EventKind {
             EventKind::Persistence => "自動起動",
             EventKind::Arp => "なりすまし",
             EventKind::Dns => "DNS",
+            EventKind::PortMap => "ポート開放",
         }
     }
 }

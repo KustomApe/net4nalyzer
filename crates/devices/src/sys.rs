@@ -334,13 +334,37 @@ pub fn http_request(
     timeout: Duration,
     max_body: usize,
 ) -> Option<HttpResponse> {
+    http_send(method, ip, port, path, &[], &[], timeout, max_body)
+}
+
+/// Like [`http_request`], with extra headers and a body (`Content-Length` is added when there is one).
+#[allow(clippy::too_many_arguments)]
+pub fn http_send(
+    method: &str,
+    ip: &str,
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout: Duration,
+    max_body: usize,
+) -> Option<HttpResponse> {
     let deadline = Instant::now() + timeout * 2;
     let mut stream = tcp_connect(ip, port, timeout)?;
     stream.set_write_timeout(Some(timeout)).ok()?;
-    let request = format!(
-        "{method} {path} HTTP/1.0\r\nHost: {ip}:{port}\r\nUser-Agent: Net4nalyzer\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    let mut request = format!(
+        "{method} {path} HTTP/1.0\r\nHost: {ip}:{port}\r\nUser-Agent: Net4nalyzer\r\nAccept: */*\r\nConnection: close\r\n"
     );
-    stream.write_all(request.as_bytes()).ok()?;
+    for (k, v) in headers {
+        request.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !body.is_empty() {
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("\r\n");
+    let mut bytes = request.into_bytes();
+    bytes.extend_from_slice(body);
+    stream.write_all(&bytes).ok()?;
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
     while raw.len() < max_body + 16_384 && Instant::now() < deadline {

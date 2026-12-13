@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use net4nalyzer_common::{format, store};
+use net4nalyzer_devices::portmap;
 use net4nalyzer_devices::{self as devices, AlertCategory, AlertSeverity, DeviceAlert, DeviceBook};
 use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
@@ -79,6 +80,7 @@ pub struct Workers {
     speed_running: Arc<AtomicBool>,
     trace: Sender<Option<String>>,
     dns: Sender<DnsJob>,
+    portmap: Sender<()>,
 }
 
 enum DnsJob {
@@ -357,6 +359,13 @@ impl Workers {
             thread::spawn(move || dns_worker(handle, dns_rx));
         }
 
+        // UPnP port mappings: at start, every 10 minutes and on request.
+        let (portmap_tx, portmap_rx) = mpsc::channel::<()>();
+        {
+            let handle = handle.clone();
+            thread::spawn(move || portmap_worker(handle, portmap_rx));
+        }
+
         Workers {
             handle,
             interface,
@@ -368,6 +377,7 @@ impl Workers {
             speed_running: Arc::new(AtomicBool::new(false)),
             trace: trace_tx,
             dns: dns_tx,
+            portmap: portmap_tx,
         }
     }
 
@@ -437,6 +447,9 @@ impl Workers {
             Command::DnsCheck => {
                 let _ = self.dns.send(DnsJob::Check);
             }
+            Command::RefreshPortMaps => {
+                let _ = self.portmap.send(());
+            }
             Command::OpenUrl(url) => {
                 thread::spawn(move || {
                     let _ = std::process::Command::new("/usr/bin/open")
@@ -490,6 +503,60 @@ pub fn dns_event(f: &dns::Finding) -> SecurityEvent {
     };
     SecurityEvent::new(EventKind::Dns, severity, f.title(), f.detail())
         .with_key(format!("dns-{kind}-{}", f.resolver().address), 86_400.0)
+}
+
+const PORTMAP_EVERY: Duration = Duration::from_secs(600);
+
+pub fn portmap_event(m: &portmap::PortMapping) -> SecurityEvent {
+    let (severity, why) = match m.risky() {
+        Some(service) => (
+            Severity::Critical,
+            format!(
+                " {service} がインターネットから直接届く状態です。心当たりがなければルーターの UPnP 設定を確認してください。"
+            ),
+        ),
+        None => (Severity::Warning, String::new()),
+    };
+    let what = if m.description.is_empty() {
+        String::new()
+    } else {
+        format!("「{}」", m.description)
+    };
+    SecurityEvent::new(
+        EventKind::PortMap,
+        severity,
+        format!(
+            "ルーターに新しいポート開放: {} {}",
+            m.protocol, m.external_port
+        ),
+        format!(
+            "{} が UPnP で{what}外部ポート {} ({}) を {}:{} に転送しています。{why}",
+            m.internal_client, m.external_port, m.protocol, m.internal_client, m.internal_port
+        ),
+    )
+    .with_key(format!("portmap-{}", m.key()), 86_400.0)
+}
+
+fn portmap_worker(handle: AppHandle<Ui>, jobs: Receiver<()>) {
+    let mut watch = portmap::MappingWatch::load();
+    loop {
+        handle.update(|ui, _| ui.portmap.loading = true);
+        let gateway = info::read().gateway;
+        let report = portmap::read(gateway.as_deref());
+        let fresh = watch.new_mappings(&report);
+        handle.update(move |ui, _| {
+            ui.portmap.loading = false;
+            ui.portmap
+                .new_keys
+                .extend(fresh.iter().map(portmap::PortMapping::key));
+            ui.portmap.report = Some(report);
+            record(ui, fresh.iter().map(portmap_event).collect());
+        });
+        match jobs.recv_timeout(PORTMAP_EVERY) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 fn dns_worker(handle: AppHandle<Ui>, jobs: Receiver<DnsJob>) {
