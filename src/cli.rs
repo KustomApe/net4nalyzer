@@ -60,6 +60,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Nearby Wi-Fi networks, channel crowding and the recommended channel per band",
     ),
     (
+        "routes [neighbors|vpn]",
+        "The routing tables, the ARP/NDP neighbour tables, or VPNs and tunnels",
+    ),
+    (
         "nat",
         "NAT type (STUN), carrier-grade NAT, and the IPv6 test (reachability, preference, MTU)",
     ),
@@ -103,7 +107,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -154,6 +158,7 @@ pub fn run(args: &[String]) -> i32 {
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
+        "routes" => routes_cmd(rest.first().copied(), as_json),
         "nat" => nat_cmd(as_json),
         "portmap" => portmap_cmd(as_json),
         "apps" => apps_cmd(),
@@ -715,6 +720,74 @@ fn wifi_scan_cmd(as_json: bool) -> i32 {
             format!("channel {}", r.best.channel),
         );
         println!("    {}", r.reason());
+    }
+    0
+}
+
+fn routes_cmd(what: Option<&str>, as_json: bool) -> i32 {
+    use net4nalyzer_traffic::routes;
+    let s = routes::read();
+    if as_json {
+        json(&s);
+        return 0;
+    }
+    match what {
+        Some("neighbors" | "arp" | "ndp") => {
+            println!("{:<42} {:<18} {:<8} flags", "address", "mac", "iface");
+            for n in &s.neighbors {
+                println!(
+                    "{:<42} {:<18} {:<8} {}{}{}",
+                    n.ip,
+                    n.mac.as_deref().unwrap_or("(incomplete)"),
+                    n.interface,
+                    if n.permanent { "permanent " } else { "" },
+                    if n.router { "router " } else { "" },
+                    n.state.as_deref().unwrap_or("")
+                );
+            }
+        }
+        Some("vpn") => {
+            for v in &s.vpns {
+                row(&v.name, format!("{} ({})", v.status, v.kind));
+            }
+            for t in s.tunnels.iter().filter(|t| t.carries_traffic()) {
+                let via: Vec<&str> = s
+                    .tunnel_routes(&t.name)
+                    .iter()
+                    .filter(|r| !r.is_default())
+                    .map(|r| r.destination.as_str())
+                    .collect();
+                row(
+                    &t.name,
+                    if s.full_tunnel(&t.name) {
+                        "full tunnel (default route)".to_owned()
+                    } else {
+                        format!("split: {}", via.join(", "))
+                    },
+                );
+            }
+        }
+        Some(other) => return fail(&format!("unknown table {other}")),
+        None => {
+            for v6 in [false, true] {
+                if let Some(d) = s.default_route(v6) {
+                    row(
+                        if v6 { "Default v6" } else { "Default v4" },
+                        format!("{} via {}", d.gateway, d.interface),
+                    );
+                }
+            }
+            println!(
+                "\n{:<40} {:<40} {:<10} iface",
+                "destination", "gateway", "flags"
+            );
+            for r in &s.routes {
+                println!(
+                    "{:<40} {:<40} {:<10} {}",
+                    r.destination, r.gateway, r.flags, r.interface
+                );
+            }
+        }
     }
     0
 }

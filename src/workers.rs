@@ -21,7 +21,7 @@ use net4nalyzer_traffic::{
     dns::RecordType,
     info, latency,
     latency::LatencyMonitor,
-    nat, speedtest,
+    nat, routes, speedtest,
     traceroute::Tracer,
     usage::{self, UsageLog},
     wifi,
@@ -359,6 +359,30 @@ impl Workers {
             thread::spawn(move || dns_worker(handle, dns_rx));
         }
 
+        // Routing tables every 30 seconds; default-route changes go to the security log.
+        {
+            let handle = handle.clone();
+            let mut last: Option<routes::RoutingSnapshot> = None;
+            every(Duration::from_secs(30), move || {
+                let snap = routes::read();
+                let changes = last
+                    .as_ref()
+                    .map(|l| routes::default_changes(l, &snap))
+                    .unwrap_or_default();
+                last = Some(snap.clone());
+                handle.update(move |ui, _| {
+                    let events = changes.iter().map(route_event).collect();
+                    ui.routes.changes.extend(changes);
+                    let n = ui.routes.changes.len();
+                    if n > 50 {
+                        ui.routes.changes.drain(..n - 50);
+                    }
+                    ui.routes.snapshot = Some(snap);
+                    record(ui, events);
+                });
+            });
+        }
+
         // UPnP port mappings: at start, every 10 minutes and on request.
         let (portmap_tx, portmap_rx) = mpsc::channel::<()>();
         {
@@ -528,6 +552,37 @@ pub fn dns_event(f: &dns::Finding) -> SecurityEvent {
     };
     SecurityEvent::new(EventKind::Dns, severity, f.title(), f.detail())
         .with_key(format!("dns-{kind}-{}", f.resolver().address), 86_400.0)
+}
+
+pub fn route_event(c: &routes::RouteChange) -> SecurityEvent {
+    let (severity, note) = if c.suspicious {
+        (
+            Severity::Warning,
+            " 同じインターフェースのままゲートウェイだけが変わりました。ネットワークを切り替えていないなら、偽のルーター (不正な DHCP・ルーター広告) の可能性があります。",
+        )
+    } else {
+        (
+            Severity::Info,
+            " ネットワークの切り替えや VPN の接続・切断によるものです。",
+        )
+    };
+    SecurityEvent::new(
+        EventKind::Setting,
+        severity,
+        "デフォルトルートが変わりました",
+        format!("{}。{note}", c.describe()),
+    )
+    .with_key(
+        format!(
+            "route-{}-{}",
+            if c.v6 { 6 } else { 4 },
+            c.to.as_ref().map_or("none".to_owned(), |d| format!(
+                "{}-{}",
+                d.gateway, d.interface
+            ))
+        ),
+        600.0,
+    )
 }
 
 const PORTMAP_EVERY: Duration = Duration::from_secs(600);

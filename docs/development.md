@@ -16,7 +16,7 @@ To check a screen without opening a window, render it headless. It uses one roun
 
 ```sh
 cargo run -- --snap out.png --scene security
-# scenes: dashboard, bandwidth, usage, speed, latency, uptime, trace, dns, wifi, apps, devices, security, connections, portmap, events, info
+# scenes: dashboard, bandwidth, usage, speed, latency, uptime, trace, routes, dns, wifi, apps, devices, security, connections, portmap, events, info
 ```
 
 Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from your own data.
@@ -42,6 +42,7 @@ Put measurement and parsing in the backend crates with unit tests; keep rune out
 - "All" in the bandwidth view adds up the `en*` interfaces only; VPN and other tunnels are left out to avoid double counting.
 - DHCP and IPv6 details come from `ipconfig getsummary`. Router advertisements carry the router's real MAC, so its vendor is known even when ARP is hidden.
 - Connections come from `nettop`, which, unlike `lsof`, sees root and other users' processes. macOS keeps sshd's authentication messages private, so SSH connection counts are estimated from sshd processes.
+- Routes (`crates/traffic/src/routes.rs`) parse `netstat -rn`, `arp -an`, `ndp -an`, `scutil --nc list` and `ifconfig`. The default route in use is the first unscoped (`I`-less) `default` entry. Tunnels with only link-local addresses are macOS's own and are not counted as VPNs.
 - NAT and IPv6 (`crates/traffic/src/nat.rs`): STUN Binding Requests from one UDP socket to several servers; differing mapped addresses mean symmetric NAT. Filtering is tested with CHANGE-REQUEST only when a server returns OTHER-ADDRESS. macOS `TCP_MAXSEG` excludes the 12-byte timestamp option, hence MSS + 52 (IPv4) / + 72 (IPv6) for the MTU.
 - Port mappings (`crates/devices/src/portmap.rs`) search SSDP for `InternetGatewayDevice:1/2` (multicast and unicast to the gateway), take the WAN(IP|PPP)Connection control URL from the description and call `GetGenericPortMappingEntry` from index 0 until fault 713. Seen mappings are kept in `portmaps.json`; the first successful read is the baseline.
 - The Wi-Fi scan (`crates/traffic/src/wifi_scan.rs`) uses `CWInterface.scanForNetworksWithName:` (falls back to `cachedScanResults` when macOS throttles scans). Channel spans follow the fixed 40/80/160 MHz blocks on 5 and 6 GHz; on 2.4 GHz a 40 MHz network takes the 20 MHz above its primary channel (below past channel 7).
