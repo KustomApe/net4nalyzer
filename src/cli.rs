@@ -60,6 +60,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Nearby Wi-Fi networks, channel crowding and the recommended channel per band",
     ),
     (
+        "monitors [check]",
+        "Registered endpoint monitors and their state; `check` runs every check now",
+    ),
+    (
         "geoip ADDRESS...",
         "Country, AS number and organisation of IP addresses (offline database, downloaded weekly)",
     ),
@@ -111,7 +115,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, monitors, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -162,6 +166,7 @@ pub fn run(args: &[String]) -> i32 {
         "speedtest" => speed(),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
+        "monitors" => monitors_cmd(rest.first() == Some(&"check"), as_json),
         "geoip" => geoip_cmd(rest, as_json),
         "routes" => routes_cmd(rest.first().copied(), as_json),
         "nat" => nat_cmd(as_json),
@@ -727,6 +732,76 @@ fn wifi_scan_cmd(as_json: bool) -> i32 {
         println!("    {}", r.reason());
     }
     0
+}
+
+fn monitors_cmd(check_now: bool, as_json: bool) -> i32 {
+    use net4nalyzer_devices::monitor::{self, MonitorBook};
+    let mut book = MonitorBook::load();
+    if check_now {
+        let list: Vec<_> = book
+            .monitors
+            .iter()
+            .filter(|m| m.enabled)
+            .cloned()
+            .collect();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = list
+                .iter()
+                .map(|m| s.spawn(move || (m.id.clone(), monitor::check(m), monitor::check_cert(m))))
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for (id, sample, cert) in results {
+            book.record(&id, sample);
+            if let Some(c) = cert {
+                book.record_cert(&id, c);
+            }
+        }
+    }
+    let now = net4nalyzer_common::store::now();
+    if as_json {
+        json(&book
+            .monitors
+            .iter()
+            .map(|m| serde_json::json!({
+                "name": m.name, "target": m.target, "enabled": m.enabled, "interval": m.interval_secs,
+                "down": book.is_down(&m.id), "last": book.last(&m.id),
+                "uptime_24h": book.uptime(&m.id, now - 86_400.0),
+                "cert_days_left": book.certs.get(&m.id).and_then(|c| c.days_left(now)),
+            }))
+            .collect::<Vec<_>>());
+        return 0;
+    }
+    if book.monitors.is_empty() {
+        println!("No monitors yet: add them in the app's 死活監視 screen.");
+        return 0;
+    }
+    for m in &book.monitors {
+        let last = book.last(&m.id);
+        let state = if !m.enabled {
+            "paused".to_owned()
+        } else if book.is_down(&m.id) {
+            "DOWN".to_owned()
+        } else {
+            match last {
+                Some(l) if l.ok => l.ms.map_or("up".into(), |ms| format!("up {ms:.0} ms")),
+                Some(l) => format!("failing: {}", l.error.as_deref().unwrap_or("?")),
+                None => "not checked".into(),
+            }
+        };
+        let cert = book
+            .certs
+            .get(&m.id)
+            .and_then(|c| c.days_left(now))
+            .map(|d| format!(", cert {d:.0} days"))
+            .unwrap_or_default();
+        let up = book
+            .uptime(&m.id, now - 86_400.0)
+            .map(|u| format!(", 24h {:.2}%", u * 100.0))
+            .unwrap_or_default();
+        row(&m.name, format!("{state}{up}{cert}  ({})", m.target));
+    }
+    i32::from(book.down_count() > 0)
 }
 
 fn geoip_cmd(addresses: &[&str], as_json: bool) -> i32 {

@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use net4nalyzer_common::{format, store};
-use net4nalyzer_devices::portmap;
 use net4nalyzer_devices::{self as devices, AlertCategory, AlertSeverity, DeviceAlert, DeviceBook};
+use net4nalyzer_devices::{monitor, portmap};
 use net4nalyzer_security::audit::Auditor;
 use net4nalyzer_security::connections::{self, ConnectionWatcher, Listener};
 use net4nalyzer_security::events::{EventKind, SecurityEvent, Severity};
@@ -83,6 +83,7 @@ pub struct Workers {
     trace: Sender<Option<String>>,
     dns: Sender<DnsJob>,
     portmap: Sender<()>,
+    monitor: Sender<Option<String>>,
 }
 
 enum DnsJob {
@@ -114,6 +115,7 @@ impl Workers {
         book: Arc<Mutex<DeviceBook>>,
         connectivity: Arc<Mutex<ConnectivityLog>>,
         usage: Arc<Mutex<UsageLog>>,
+        monitors: Arc<Mutex<monitor::MonitorBook>>,
     ) -> Workers {
         let gateway: Arc<Mutex<Option<String>>> = Arc::default();
         let listeners: Arc<Mutex<Vec<Listener>>> = Arc::default();
@@ -409,6 +411,13 @@ impl Workers {
             });
         }
 
+        // Endpoint monitors: each when its interval is up, or on request.
+        let (monitor_tx, monitor_rx) = mpsc::channel::<Option<String>>();
+        {
+            let handle = handle.clone();
+            thread::spawn(move || monitor_worker(handle, monitors, monitor_rx));
+        }
+
         // UPnP port mappings: at start, every 10 minutes and on request.
         let (portmap_tx, portmap_rx) = mpsc::channel::<()>();
         {
@@ -429,6 +438,7 @@ impl Workers {
             trace: trace_tx,
             dns: dns_tx,
             portmap: portmap_tx,
+            monitor: monitor_tx,
         }
     }
 
@@ -527,6 +537,9 @@ impl Workers {
                 let _ = self.dns.send(DnsJob::Check);
             }
             Command::TestNat => self.test_nat(),
+            Command::CheckMonitors(id) => {
+                let _ = self.monitor.send(id);
+            }
             Command::RefreshPortMaps => {
                 let _ = self.portmap.send(());
             }
@@ -648,6 +661,62 @@ pub fn route_event(c: &routes::RouteChange) -> SecurityEvent {
         ),
         600.0,
     )
+}
+
+fn monitor_worker(
+    handle: AppHandle<Ui>,
+    book: Arc<Mutex<monitor::MonitorBook>>,
+    jobs: Receiver<Option<String>>,
+) {
+    let running: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+    loop {
+        let forced = match jobs.recv_timeout(Duration::from_secs(5)) {
+            Ok(id) => Some(id),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let now = net4nalyzer_common::store::now();
+        let todo: Vec<(monitor::Monitor, bool)> = {
+            let b = book.lock().unwrap_or_else(|e| e.into_inner());
+            let list = match &forced {
+                Some(Some(id)) => b.get(id).cloned().into_iter().collect(),
+                Some(None) => b.monitors.iter().filter(|m| m.enabled).cloned().collect(),
+                None => b.due(now),
+            };
+            list.into_iter()
+                .map(|m| {
+                    let cert = b.cert_due(&m.id, now) || forced.is_some();
+                    (m, cert)
+                })
+                .collect()
+        };
+        for (m, cert) in todo {
+            if !running.lock().unwrap().insert(m.id.clone()) {
+                continue;
+            }
+            let (handle, book, running) = (handle.clone(), book.clone(), running.clone());
+            thread::spawn(move || {
+                let sample = monitor::check(&m);
+                let cert = if cert { monitor::check_cert(&m) } else { None };
+                let mut alerts = book
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record(&m.id, sample);
+                if let Some(c) = cert {
+                    alerts.extend(
+                        book.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_cert(&m.id, c),
+                    );
+                }
+                for a in &alerts {
+                    notify::post_text(&a.title(), &a.body());
+                }
+                running.lock().unwrap().remove(&m.id);
+                handle.update(|ui, _| refresh_tray(ui));
+            });
+        }
+    }
 }
 
 const PORTMAP_EVERY: Duration = Duration::from_secs(600);

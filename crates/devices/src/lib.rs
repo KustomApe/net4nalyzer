@@ -4,6 +4,7 @@
 //! * [`scan`]: the slow, parallel measurement (ping sweep, ARP, Bonjour, reverse DNS, probes);
 //!   [`DeviceBook`]: remembered devices (`devices.json`), merging a scan, names, trust, alerts.
 //! * [`probe`], [`bonjour`], [`inspect`]: the individual identification and inspection techniques.
+//! * [`monitor`]: endpoint monitoring (HTTP, TCP, TLS certificate expiry).
 //! * [`portmap`]: UPnP IGD port mappings, NAT-PMP external address and PCP support.
 //! * [`mac`], [`oui`], [`wol`], [`csv`]: MAC helpers, the vendor registry, Wake-on-LAN, CSV export.
 //!
@@ -16,6 +17,7 @@ pub mod csv;
 mod device;
 pub mod inspect;
 pub mod mac;
+pub mod monitor;
 pub mod net;
 pub mod oui;
 pub mod portmap;

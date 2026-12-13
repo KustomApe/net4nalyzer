@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use net4nalyzer_devices::DeviceBook;
 
+use net4nalyzer_devices::monitor::MonitorBook;
 use net4nalyzer_security::audit::AuditReport;
 use net4nalyzer_security::connections::ConnectionsSnapshot;
 use net4nalyzer_security::events::{EventKind, EventLog, SecurityEvent, Severity};
@@ -42,6 +43,7 @@ pub enum Section {
     SpeedTest,
     Latency,
     Uptime,
+    Monitors,
     Trace,
     Routes,
     Dns,
@@ -56,13 +58,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 17] = [
+    pub const ALL: [Section; 18] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::Usage,
         Section::SpeedTest,
         Section::Latency,
         Section::Uptime,
+        Section::Monitors,
         Section::Trace,
         Section::Routes,
         Section::Dns,
@@ -84,6 +87,7 @@ impl Section {
             Section::SpeedTest => "速度テスト",
             Section::Latency => "遅延 (Ping)",
             Section::Uptime => "接続履歴",
+            Section::Monitors => "死活監視",
             Section::Trace => "経路 (トレース)",
             Section::Routes => "経路表・VPN",
             Section::Dns => "DNS 診断",
@@ -106,6 +110,7 @@ impl Section {
             Section::SpeedTest => "speedtest",
             Section::Latency => "latency",
             Section::Uptime => "uptime",
+            Section::Monitors => "monitors",
             Section::Trace => "trace",
             Section::Routes => "routes",
             Section::Dns => "dns",
@@ -159,6 +164,8 @@ pub enum Command {
     RefreshPortMaps,
     /// Run the STUN NAT test and the IPv6 test.
     TestNat,
+    /// Check one monitor (or all) now.
+    CheckMonitors(Option<String>),
 
     /// Open a URL (System Settings panes use `x-apple.systempreferences:`).
     OpenUrl(String),
@@ -184,6 +191,32 @@ pub struct TraceState {
     pub trace: Option<Trace>,
     pub running: bool,
     pub error: Option<String>,
+}
+
+/// The add / edit form of the monitoring screen.
+pub struct MonitorForm {
+    pub name: TextEdit,
+    pub target: TextEdit,
+    /// Index into the interval choices.
+    pub interval: usize,
+    /// The monitor being edited, or `None` when adding.
+    pub editing: Option<String>,
+    pub message: Option<String>,
+    /// The monitor whose response-time chart is shown.
+    pub selected: Option<String>,
+}
+
+impl Default for MonitorForm {
+    fn default() -> Self {
+        Self {
+            name: TextEdit::new(""),
+            target: TextEdit::new(""),
+            interval: 1,
+            editing: None,
+            message: None,
+            selected: None,
+        }
+    }
 }
 
 /// Routing and neighbour tables, read every 30 seconds, and the default-route changes seen.
@@ -353,6 +386,9 @@ pub struct Ui {
     pub portmap: PortMapState,
     pub nat: NatState,
     pub routes: RoutesState,
+    /// Endpoint monitors and their history, shared with the worker that checks them.
+    pub monitors: Arc<Mutex<MonitorBook>>,
+    pub monitor_form: MonitorForm,
     /// Outages and watch sessions, shared with the latency worker that feeds it.
     pub connectivity: Arc<Mutex<ConnectivityLog>>,
     pub connectivity_message: Option<String>,
@@ -395,6 +431,8 @@ impl Ui {
             portmap: PortMapState::default(),
             nat: NatState::default(),
             routes: RoutesState::default(),
+            monitors: Arc::new(Mutex::new(MonitorBook::in_memory())),
+            monitor_form: MonitorForm::default(),
             connectivity: Arc::new(Mutex::new(ConnectivityLog::default())),
             connectivity_message: None,
             usage: Arc::new(Mutex::new(UsageLog::in_memory())),
@@ -447,6 +485,10 @@ impl Ui {
         self.connectivity.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn monitors(&self) -> std::sync::MutexGuard<'_, MonitorBook> {
+        self.monitors.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn usage(&self) -> std::sync::MutexGuard<'_, UsageLog> {
         self.usage.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -489,8 +531,12 @@ impl Ui {
         } else {
             ""
         };
+        let outages = match self.monitors().down_count() {
+            0 => String::new(),
+            n => format!("✕{n} "),
+        };
         format!(
-            "{warn}↓{} ↑{}",
+            "{outages}{warn}↓{} ↑{}",
             compact_byte_rate(down),
             compact_byte_rate(up)
         )
