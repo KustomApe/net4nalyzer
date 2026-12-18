@@ -78,6 +78,7 @@ fn main() {
             ui.monitors = monitors.clone();
             ui.load_plan_fields();
             ui.version = env!("CARGO_PKG_VERSION").to_owned();
+            ui.call.history = net4nalyzer_traffic::call_history::CallHistory::load();
             ui.speed.history = net4nalyzer_traffic::speedtest::SpeedTestHistory::load()
                 .results()
                 .to_vec();

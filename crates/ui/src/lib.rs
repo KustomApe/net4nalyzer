@@ -363,6 +363,8 @@ pub struct ViewState {
     /// 0 = every interface, n = the n-th Wi-Fi network in the usage history.
     pub cap_scope: usize,
     pub usage_range: usize,
+    /// Call history period: 0 a week, 1 a month, 2 everything.
+    pub call_range: usize,
 }
 
 impl Default for ViewState {
@@ -396,6 +398,7 @@ impl Default for ViewState {
             cap_day: TextEdit::new("1"),
             cap_scope: 0,
             usage_range: 1,
+            call_range: 1,
         }
     }
 }
@@ -422,6 +425,8 @@ pub struct Ui {
     /// Data usage per hour and day, shared with the worker that adds to it each minute.
     pub usage: Arc<Mutex<UsageLog>>,
     pub usage_message: Option<String>,
+    /// The outcome of the call history's CSV export.
+    pub call_message: Option<String>,
     pub speed: SpeedState,
     /// Calls in meeting apps: media rates, the current call and its assessment.
     pub call: CallMonitor,
@@ -467,6 +472,7 @@ impl Ui {
             connectivity_message: None,
             usage: Arc::new(Mutex::new(UsageLog::in_memory())),
             usage_message: None,
+            call_message: None,
             speed: SpeedState::default(),
             call: CallMonitor::new(),
             wifi: None,
@@ -528,7 +534,25 @@ impl Ui {
     pub fn observe_call(&mut self, now: f64, flows: Vec<call::MediaFlow>) -> Option<Notice> {
         self.call.observe(now, flows);
         let assessment = call::assess(&self.call_inputs(now));
-        self.call.assessed(now, assessment)
+        let ctx = self.call_context();
+        self.call.assessed(now, assessment, &ctx)
+    }
+
+    /// The network the call runs on and the internet path's statistics, for the call history.
+    pub fn call_context(&self) -> call::Context {
+        use net4nalyzer_traffic::info::ConnectionType;
+        let kind = self.info.as_ref().map(|i| i.connection_type);
+        let network = match (kind, self.wifi_in_use()) {
+            (Some(ConnectionType::Wired), _) => Some("有線 LAN".to_owned()),
+            (_, Some(w)) => Some(w.ssid.clone().unwrap_or_else(|| "Wi-Fi".to_owned())),
+            (Some(ConnectionType::Other), _) => Some("その他".to_owned()),
+            _ => None,
+        };
+        call::Context {
+            internet: call::internet(&self.latency.stats),
+            network,
+            wired: kind == Some(ConnectionType::Wired),
+        }
     }
 
     /// The verdict before a call, from the latest speed test, pings and Wi-Fi.

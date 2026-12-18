@@ -58,6 +58,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "callcheck [--no-speedtest]",
         "Before a call: which kind of video call the line can carry, what stands in the way and what to do",
     ),
+    (
+        "calls [DAYS]",
+        "Calls recorded by the app: findings by time of day, network and cause, and the latest calls (default 30 days)",
+    ),
     ("wifi", "SSID, signal, noise, channel and PHY mode"),
     (
         "wifi-scan",
@@ -76,7 +80,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "The routing tables, the ARP/NDP neighbour tables, or VPNs and tunnels",
     ),
     (
-        "watch [bandwidth|ping|wifi] [--interval S] [--count N]",
+        "watch [bandwidth|ping|wifi|call] [--interval S] [--count N]",
         "Measure at an interval and print a line each time (JSON Lines with --json)",
     ),
     (
@@ -131,7 +135,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, lan-check, monitors, geoip, routes, nat, wifi-scan, callcheck, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, lan-check, monitors, geoip, routes, nat, wifi-scan, callcheck, calls, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -182,6 +186,10 @@ pub fn run(args: &[String]) -> i32 {
         "dns-compare" => dns_compare(as_json),
         "dns-check" => dns_check(as_json),
         "speedtest" => speed(),
+        "calls" => calls_cmd(
+            rest.first().and_then(|s| s.parse().ok()).unwrap_or(30),
+            as_json,
+        ),
         "callcheck" => callcheck(rest.contains(&"--no-speedtest"), as_json),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
@@ -764,6 +772,76 @@ fn callcheck(skip_speedtest: bool, as_json: bool) -> i32 {
                 ),
             );
         }
+    }
+    0
+}
+
+/// The calls the app recorded over the last `days`: totals, findings, networks and the latest.
+fn calls_cmd(days: u32, as_json: bool) -> i32 {
+    use net4nalyzer_traffic::call_history::{self, CallHistory};
+    let history = CallHistory::load();
+    let from = net4nalyzer_common::store::now() - f64::from(days) * 86_400.0;
+    let records = history.since(from);
+    let all = call_history::total(&records);
+    if as_json {
+        json(&serde_json::json!({
+            "days": days,
+            "calls": all.calls,
+            "seconds": all.seconds,
+            "poor_share": all.poor_share(),
+            "insights": call_history::insights(&records),
+            "by_network": call_history::by_network(&records),
+            "by_app": call_history::by_app(&records),
+            "by_hour": call_history::by_hour(&records),
+            "causes": call_history::top_causes(&records).iter().map(|(c, n)| serde_json::json!({"cause": c.id(), "label": c.label(), "calls": n})).collect::<Vec<_>>(),
+            "records": records,
+        }));
+        return 0;
+    }
+    if records.is_empty() {
+        println!(
+            "No calls recorded in the last {days} days (the app records calls of 30 s or more)."
+        );
+        return 0;
+    }
+    println!(
+        "Last {days} days: {} calls, {} in all, unstable {:.0}% of the time",
+        all.calls,
+        format::duration(all.total()),
+        all.poor_share() * 100.0
+    );
+    println!();
+    for line in call_history::insights(&records) {
+        println!("• {line}");
+    }
+    println!("\nBy network");
+    for g in call_history::by_network(&records) {
+        row(
+            &g.name,
+            format!(
+                "{} calls · {} · unstable {:.0}%",
+                g.calls,
+                format::duration(g.total()),
+                g.poor_share() * 100.0
+            ),
+        );
+    }
+    println!("\nLatest calls");
+    for r in records.iter().rev().take(15) {
+        println!(
+            "  {}  {:<16} {:>8}  {:<4} {:>4.0}%  {}  {}",
+            format::timestamp(r.started),
+            r.app.name(),
+            format::duration(r.duration()),
+            r.level().label(),
+            r.poor_share() * 100.0,
+            r.place(),
+            r.main_causes()
+                .iter()
+                .map(|c| c.label())
+                .collect::<Vec<_>>()
+                .join("、")
+        );
     }
     0
 }
