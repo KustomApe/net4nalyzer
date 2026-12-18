@@ -323,10 +323,36 @@ pub struct Pinger {
     seq: u16,
 }
 
-fn next_ident() -> u16 {
+/// The ICMP identifier for probes to `host`, the same for every socket in this process.
+///
+/// MAP-E and DS-Lite gateways keep one ICMP mapping per destination: while one identifier is in
+/// use towards a host, echoes with another identifier to the same host are dropped. A trace and
+/// the latency pings to 1.1.1.1 with identifiers of their own therefore starved each other.
+/// With one identifier per host they share the mapping and tell their replies apart by
+/// sequence number ([`PING_SEQ`] for pings, below it for traces). Every ICMP datagram socket
+/// gets a copy of each reply, so neither steals the other's.
+pub fn ident_for(host: IpAddr) -> u16 {
+    static IDENTS: std::sync::Mutex<Option<HashMap<IpAddr, u16>>> = std::sync::Mutex::new(None);
     static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-    (std::process::id() as u16)
-        .wrapping_add(NEXT.fetch_add(0x1111, std::sync::atomic::Ordering::Relaxed))
+    let mut map = IDENTS.lock().unwrap_or_else(|e| e.into_inner());
+    *map.get_or_insert_with(HashMap::new)
+        .entry(host)
+        .or_insert_with(|| {
+            (std::process::id() as u16)
+                .wrapping_add(NEXT.fetch_add(0x1111, std::sync::atomic::Ordering::Relaxed))
+        })
+}
+
+/// Sequence numbers of [`Pinger`]'s echoes; traces stay below (at most 999 × 64 + 64).
+pub const PING_SEQ: std::ops::Range<u16> = 64_001..WARM_UP_SEQ;
+
+/// The next ping sequence number, unique across the process: sockets to the same host share an
+/// identifier and see each other's replies, so only the sequence number says whose it is.
+fn next_ping_seq() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let span = u32::from(PING_SEQ.end - PING_SEQ.start);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % span;
+    PING_SEQ.start + n as u16
 }
 
 impl Pinger {
@@ -337,8 +363,8 @@ impl Pinger {
         socket.set_ttl(64)?;
         let p = Pinger {
             socket,
-            ident: next_ident(),
-            seq: 0,
+            ident: ident_for(target.ip()),
+            seq: PING_SEQ.start,
         };
         let _ = p.echo(WARM_UP_SEQ, Duration::from_millis(500));
         Ok(p)
@@ -346,7 +372,7 @@ impl Pinger {
 
     /// One echo; the round trip in ms, `None` when nothing came back within `timeout`.
     pub fn ping(&mut self, timeout: Duration) -> Option<f64> {
-        self.seq = (self.seq + 1) % WARM_UP_SEQ;
+        self.seq = next_ping_seq();
         self.echo(self.seq, timeout)
     }
 
@@ -388,7 +414,7 @@ impl Tracer {
         let target = resolve(&trace.host)?;
         trace.destination = Some(target.ip().to_string());
         let socket = IcmpSocket::open(target)?;
-        let ident = next_ident();
+        let ident = ident_for(target.ip());
         // One full-TTL echo first opens the NAT mapping for this identifier, so the first
         // round's probes aren't the ones a gateway drops. Its answer is not recorded.
         socket.set_ttl(64)?;
@@ -797,6 +823,54 @@ mod tests {
         t.record(vec![reply(1, Some("10.0.0.2"), Some(1.0))], None);
         assert_eq!(t.hops[0].addresses, ["10.0.0.1", "10.0.0.2"]);
         assert_eq!(t.hops[0].address.as_deref(), Some("10.0.0.2"));
+    }
+
+    #[test]
+    fn one_ident_per_host() {
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let b: IpAddr = "192.0.2.2".parse().unwrap();
+        assert_eq!(ident_for(a), ident_for(a));
+        assert_ne!(ident_for(a), ident_for(b));
+        // Trace sequence numbers (round × 64 + TTL) never reach the pings'.
+        assert!(999 * 64 + u16::from(MAX_HOPS) < PING_SEQ.start);
+    }
+
+    /// The latency pings and a trace to the same host, at once in one process: both get answers.
+    #[test]
+    #[ignore = "pings and traces 1.1.1.1"]
+    fn pings_and_trace_share_the_host() {
+        let trace = std::thread::spawn(|| {
+            let mut t = Tracer::new("1.1.1.1").unwrap();
+            for _ in 0..4 {
+                t.round().unwrap();
+            }
+            t.trace().clone()
+        });
+        let mut a = Pinger::new("1.1.1.1").unwrap();
+        let mut b = Pinger::new("1.1.1.1").unwrap();
+        let mut ok = 0;
+        for round in 0..6 {
+            let (x, y) = (
+                a.ping(Duration::from_secs(1)),
+                b.ping(Duration::from_secs(1)),
+            );
+            println!("ping a {x:?} b {y:?}");
+            // A reply meant for the other socket would show up as a near-zero time. The first
+            // round may be lost while the gateway sets up the mapping.
+            if round > 0 {
+                ok += [x, y]
+                    .iter()
+                    .filter(|r| r.is_some_and(|ms| ms > 0.5))
+                    .count();
+            }
+        }
+        let t = trace.join().unwrap();
+        let reached = t.hops.iter().any(|h| {
+            h.address.as_deref() == Some("1.1.1.1") && h.results.iter().any(Option::is_some)
+        });
+        println!("trace reached the destination: {reached}");
+        assert!(ok >= 9, "pings answered after the first round: {ok} of 10");
+        assert!(reached);
     }
 
     #[test]
