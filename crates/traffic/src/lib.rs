@@ -9,6 +9,9 @@
 //!   turns them into [`bandwidth::BandwidthSnapshot`] (rates, peaks, averages, session totals, history).
 //! - [`latency`]: [`latency::ping`] / [`latency::parse_ping`], [`latency::compute_stats`] and
 //!   [`latency::LatencyMonitor`] (targets, `set_gateway`, `tick`, `stats`).
+//! - [`call`]: meeting-app calls: [`call::MediaSampler`] (media rates from `nettop -m udp`),
+//!   [`call::CallTracker`] / [`call::CallMonitor`] (start, end, timeline, notifications),
+//!   [`call::assess`] and [`call::precheck`] (quality, causes and advice).
 //! - [`speedtest`]: [`speedtest::run`] (`networkQuality -c`), [`speedtest::parse_result`] and the persisted
 //!   [`speedtest::SpeedTestHistory`] (`speedtests.json`).
 //! - [`wifi`]: [`wifi::read`] (CoreWLAN, `None` when not associated), [`wifi::interface_name`] and
@@ -26,7 +29,8 @@
 //! - [`dns`]: [`dns::query`] (UDP/53 to one server), [`dns::compare`] (resolver timings),
 //!   [`dns::check_integrity`] (NXDOMAIN redirects, rewritten answers) and [`dns::encrypted_dns`].
 //! - [`traceroute`]: [`traceroute::Trace`] (`new`, `round`, `record`) probes every hop with
-//!   single-TTL ICMP traceroutes in parallel and keeps MTR-style per-hop statistics.
+//!   single-TTL ICMP traceroutes in parallel and keeps MTR-style per-hop statistics;
+//!   [`traceroute::Pinger`] pings one host from one long-lived ICMP socket (used by [`latency`]).
 //! - [`usage`]: [`usage::UsageLog`] adds up the counters per hour and day by interface and
 //!   network, survives restarts and reboots, and warns at 80% / 100% of a monthly cap (`usage.json`).
 //! - [`address`]: [`address::load`] / [`address::parse`] for DHCP lease and router-advertisement details
@@ -35,6 +39,7 @@
 pub mod address;
 pub mod apps;
 pub mod bandwidth;
+pub mod call;
 pub mod connectivity;
 pub mod dns;
 pub mod info;

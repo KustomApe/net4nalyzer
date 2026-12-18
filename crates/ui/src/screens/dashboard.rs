@@ -214,10 +214,51 @@ pub fn view(s: &Ui, p: &Palette) -> El {
                 )),
         );
 
-    col()
-        .w_full()
-        .gap(16.0)
-        .child(top)
+    let mut page = col().w_full().gap(16.0);
+    if let Some(session) = &s.call.session {
+        let level = s
+            .call
+            .assessment
+            .as_ref()
+            .map_or(net4nalyzer_traffic::call::Level::Good, |a| a.level);
+        let tint = match level {
+            net4nalyzer_traffic::call::Level::Good => p.good,
+            net4nalyzer_traffic::call::Level::Fair => p.warn,
+            net4nalyzer_traffic::call::Level::Poor => p.bad,
+        };
+        let cause = s
+            .call
+            .assessment
+            .as_ref()
+            .and_then(|a| a.issues.first())
+            .map_or(String::new(), |i| format!(" · {}", i.title));
+        page = page.child(
+            card(p, None).child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(badge(level.label(), tint, rune::Color::WHITE))
+                    .child(
+                        label(
+                            format!("{} で通話中{cause}", session.app.name()),
+                            theme::HEADLINE,
+                            p.text,
+                        )
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                    )
+                    .child(link_button(
+                        p,
+                        "dash-call",
+                        "通話品質を開く",
+                        go(Section::Call),
+                    )),
+            ),
+        );
+    }
+    page.child(top)
         .child(chart)
         .child(
             row()

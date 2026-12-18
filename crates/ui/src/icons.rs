@@ -56,6 +56,15 @@ icon!(
     )
 );
 icon!(
+    HEADSET,
+    "headset",
+    concat!(
+        r#"<path d="M2.75 10V8a5.25 5.25 0 0 1 10.5 0v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>"#,
+        r#"<rect x="2" y="9" width="3" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" fill="none"/>"#,
+        r#"<rect x="11" y="9" width="3" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" fill="none"/>"#
+    )
+);
+icon!(
     PULSE,
     "pulse",
     r#"<path d="M1.5 8.5h3l1.75-4.5 3.5 9 1.75-4.5h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
@@ -187,6 +196,7 @@ pub fn section(s: Section) -> &'static Icon {
         Section::Usage => &CALENDAR,
         Section::SpeedTest => &SPEED,
         Section::Latency => &TIMER,
+        Section::Call => &HEADSET,
         Section::Uptime => &PULSE,
         Section::Trace => &ROUTE,
         Section::Dns => &SIGNPOST,

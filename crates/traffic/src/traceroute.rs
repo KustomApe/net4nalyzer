@@ -314,6 +314,67 @@ pub fn resolve(host: &str) -> Result<SocketAddr, TraceError> {
 }
 
 /// Runs the rounds of one trace: the socket, its ICMP identifier and the [`Trace`] it fills.
+/// Echo requests to one host from one long-lived socket, so every ping carries the same ICMP
+/// identifier. MAP-E and DS-Lite gateways drop the first packets of each new identifier, which
+/// made a `ping` process per probe report loss that wasn't there.
+pub struct Pinger {
+    socket: IcmpSocket,
+    ident: u16,
+    seq: u16,
+}
+
+fn next_ident() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    (std::process::id() as u16)
+        .wrapping_add(NEXT.fetch_add(0x1111, std::sync::atomic::Ordering::Relaxed))
+}
+
+impl Pinger {
+    /// Resolves `host`, opens the socket and sends one warm-up echo (not counted).
+    pub fn new(host: &str) -> Result<Self, TraceError> {
+        let target = resolve(host)?;
+        let socket = IcmpSocket::open(target)?;
+        socket.set_ttl(64)?;
+        let p = Pinger {
+            socket,
+            ident: next_ident(),
+            seq: 0,
+        };
+        let _ = p.echo(WARM_UP_SEQ, Duration::from_millis(500));
+        Ok(p)
+    }
+
+    /// One echo; the round trip in ms, `None` when nothing came back within `timeout`.
+    pub fn ping(&mut self, timeout: Duration) -> Option<f64> {
+        self.seq = (self.seq + 1) % WARM_UP_SEQ;
+        self.echo(self.seq, timeout)
+    }
+
+    fn echo(&self, seq: u16, timeout: Duration) -> Option<f64> {
+        let v6 = self.socket.v6();
+        let sent = Instant::now();
+        self.socket.send(&echo_request(v6, self.ident, seq)).ok()?;
+        let deadline = sent + timeout;
+        while let Some((packet, _)) = self
+            .socket
+            .recv(deadline.saturating_duration_since(Instant::now()))
+        {
+            let answer = if v6 {
+                parse_v6(&packet)
+            } else {
+                parse_v4(&packet)
+            };
+            if answer.is_some_and(|a| a.from_destination && a.ident == self.ident && a.seq == seq) {
+                return Some(sent.elapsed().as_secs_f64() * 1000.0);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        None
+    }
+}
+
 pub struct Tracer {
     socket: IcmpSocket,
     ident: u16,
@@ -327,9 +388,7 @@ impl Tracer {
         let target = resolve(&trace.host)?;
         trace.destination = Some(target.ip().to_string());
         let socket = IcmpSocket::open(target)?;
-        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-        let ident = (std::process::id() as u16)
-            .wrapping_add(NEXT.fetch_add(0x1111, std::sync::atomic::Ordering::Relaxed));
+        let ident = next_ident();
         // One full-TTL echo first opens the NAT mapping for this identifier, so the first
         // round's probes aren't the ones a gateway drops. Its answer is not recorded.
         socket.set_ttl(64)?;

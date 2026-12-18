@@ -16,7 +16,7 @@ To check a screen without opening a window, render it headless. It uses one roun
 
 ```sh
 cargo run -- --snap out.png --scene security
-# scenes: dashboard, bandwidth, usage, speed, latency, uptime, monitors, trace, routes, dns, wifi, apps, devices, security, connections, map, portmap, events, info
+# scenes: dashboard, bandwidth, usage, speed, latency, call, call-idle, uptime, monitors, trace, routes, dns, wifi, apps, devices, security, connections, map, portmap, events, info
 ```
 
 Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from your own data.
@@ -32,7 +32,7 @@ Point `NET4NALYZER_DATA_DIR` at a scratch directory to keep test runs away from 
 | `crates/ui`       | The [rune](https://github.com/anomalyco/rune) screens: state (`Ui`) and views                           | all of the above       |
 | `src/`            | The binary: CLI, background worker threads, menu bar item, notifications, headless previews             | all of the above       |
 
-All measurements are synchronous. `src/workers.rs` runs them on threads (bandwidth every second, latency and Wi-Fi every 2 seconds, apps every 3, connections every 5 while enabled, network info every 30 seconds, the audit every 10 minutes) and hands results to the UI through `AppHandle::update`. The UI sends work back as `Command`s. The device book is shared between the UI and the device worker as `Arc<Mutex<DeviceBook>>`.
+All measurements are synchronous. `src/workers.rs` runs them on threads (bandwidth every second, latency, Wi-Fi and meeting-app media every 2 seconds, apps every 3, connections every 5 while enabled, network info every 30 seconds, the audit every 10 minutes) and hands results to the UI through `AppHandle::update`. The UI sends work back as `Command`s. The device book is shared between the UI and the device worker as `Arc<Mutex<DeviceBook>>`.
 
 Put measurement and parsing in the backend crates with unit tests; keep rune out of them.
 
@@ -55,6 +55,8 @@ Put measurement and parsing in the backend crates with unit tests; keep rune out
 - The connection history (`crates/traffic/src/connectivity.rs`) is fed by the latency worker every round. It records watch sessions as well as outages, so uptime only counts time the app was running.
 - The trace sends ICMP echo requests with a TTL per hop from one unprivileged `SOCK_DGRAM` ICMP socket, reading answers between probes so round-trip times stay accurate. One socket keeps one ICMP identifier: MAP-E and DS-Lite gateways drop the first packets of every new identifier, which made per-hop `traceroute` processes lose the destination.
 - DNS queries are built and parsed in `crates/traffic/src/dns.rs` and sent over UDP/53 straight to each resolver (macOS has no `dig`). Tampering is judged only on answers that can't legitimately differ: a random nonexistent `.com` name and the resolvers' own names (one.one.one.one, dns.google). CDN answers that differ between resolvers are shown but not logged.
+- Call quality (`crates/traffic/src/call.rs`, `crates/ui/src/screens/call.rs`): `nettop -m udp` every 2 s, per-socket byte counters turned into rates. Meeting apps are known by executable or bundle (FaceTime's media runs in `avconferenced`); browsers count only for WebRTC-looking UDP (not DNS, mDNS, NTP or QUIC on 443), named after the service when a connected socket's remote port is a known media port (Zoom 8801-8810, Meet 19302-19309, Teams 3478-3481, Webex 9000/5004). A call starts after two readings at 4 KB/s or more (browsers must also send and receive 1 KB/s each) and ends after 20 s of quiet. `call::assess` is a pure function of the media, the line's rate, the last speed test (≤ 7 days), the ping stats, Wi-Fi (only when it carries the traffic) and per-process traffic, with the call's own media subtracted from its processes. Router stats separate LAN trouble from line trouble; the best of the internet targets is used so one resolver rate-limiting ICMP isn't loss. Notifications need three poor readings in a row and repeat a cause at most every 5 minutes. The worker hands its reading to `Ui::observe_call`, which grades it against the window state.
+- Latency (`LatencyMonitor`) pings through `traceroute::Pinger`: one ICMP datagram socket per host kept between rounds, so the identifier never changes (MAP-E / DS-Lite drop the first packets of a new one, which a `ping` process per probe showed as 50-75% loss). `/sbin/ping` remains the fallback when the socket can't be opened.
 - Security notifications use `osascript`'s `display notification`.
 - The data files stay readable by the old Swift app's format: Swift dates (seconds since 2001) are converted on load, `devices.json` in camelCase is accepted, and event severities stored as integers are read.
 

@@ -33,6 +33,11 @@ fn main() {
             ("usage", |s: &mut Ui| s.section = Section::Usage),
             ("speed", |s: &mut Ui| s.section = Section::SpeedTest),
             ("latency", |s: &mut Ui| s.section = Section::Latency),
+            ("call", |s: &mut Ui| s.section = Section::Call),
+            ("call-idle", |s: &mut Ui| {
+                s.section = Section::Call;
+                s.call.session = None;
+            }),
             ("uptime", |s: &mut Ui| s.section = Section::Uptime),
             ("trace", |s: &mut Ui| s.section = Section::Trace),
             ("dns", |s: &mut Ui| s.section = Section::Dns),
