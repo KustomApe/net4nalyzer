@@ -22,6 +22,7 @@ use net4nalyzer_security::connections::ConnectionsSnapshot;
 use net4nalyzer_security::events::{EventKind, EventLog, SecurityEvent, Severity};
 use net4nalyzer_traffic::apps::ProcessTraffic;
 use net4nalyzer_traffic::bandwidth::BandwidthSnapshot;
+use net4nalyzer_traffic::call::{self, CallMonitor, Notice};
 use net4nalyzer_traffic::connectivity::ConnectivityLog;
 use net4nalyzer_traffic::dns::{EncryptedDns, Finding, Lookup, RecordType, ResolverScore};
 use net4nalyzer_traffic::info::{NetworkInfo, PublicIp};
@@ -42,6 +43,7 @@ pub enum Section {
     Usage,
     SpeedTest,
     Latency,
+    Call,
     Uptime,
     Monitors,
     Trace,
@@ -59,12 +61,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 19] = [
+    pub const ALL: [Section; 20] = [
         Section::Dashboard,
         Section::Bandwidth,
         Section::Usage,
         Section::SpeedTest,
         Section::Latency,
+        Section::Call,
         Section::Uptime,
         Section::Monitors,
         Section::Trace,
@@ -88,6 +91,7 @@ impl Section {
             Section::Usage => "通信量の履歴",
             Section::SpeedTest => "速度テスト",
             Section::Latency => "遅延 (Ping)",
+            Section::Call => "通話品質",
             Section::Uptime => "接続履歴",
             Section::Monitors => "死活監視",
             Section::Trace => "経路 (トレース)",
@@ -112,6 +116,7 @@ impl Section {
             Section::Usage => "usage",
             Section::SpeedTest => "speedtest",
             Section::Latency => "latency",
+            Section::Call => "call",
             Section::Uptime => "uptime",
             Section::Monitors => "monitors",
             Section::Trace => "trace",
@@ -418,6 +423,8 @@ pub struct Ui {
     pub usage: Arc<Mutex<UsageLog>>,
     pub usage_message: Option<String>,
     pub speed: SpeedState,
+    /// Calls in meeting apps: media rates, the current call and its assessment.
+    pub call: CallMonitor,
     pub wifi: Option<WiFiInfo>,
     pub wifi_history: Vec<WiFiPoint>,
     pub wifi_scan: WiFiScanState,
@@ -461,6 +468,7 @@ impl Ui {
             usage: Arc::new(Mutex::new(UsageLog::in_memory())),
             usage_message: None,
             speed: SpeedState::default(),
+            call: CallMonitor::new(),
             wifi: None,
             wifi_history: Vec::new(),
             wifi_scan: WiFiScanState::default(),
@@ -497,6 +505,49 @@ impl Ui {
         }
         let recorded = self.log.push_all(events);
         self.log.notifiable(&recorded)
+    }
+
+    /// What the call assessment looks at, from the latest measurements.
+    pub fn call_inputs(&self, now: f64) -> call::Inputs<'_> {
+        call::Inputs {
+            media: self.call.media(),
+            link: self
+                .bandwidth
+                .as_ref()
+                .map(|b| (b.current.download, b.current.upload)),
+            speed: self.speed.history.last(),
+            latency: &self.latency.stats,
+            wifi: self.wifi_in_use(),
+            apps: self.apps.as_deref().unwrap_or_default(),
+            now,
+        }
+    }
+
+    /// Feeds a reading of the meeting apps' media, grades the call and returns a notification
+    /// to post, if any.
+    pub fn observe_call(&mut self, now: f64, flows: Vec<call::MediaFlow>) -> Option<Notice> {
+        self.call.observe(now, flows);
+        let assessment = call::assess(&self.call_inputs(now));
+        self.call.assessed(now, assessment)
+    }
+
+    /// The verdict before a call, from the latest speed test, pings and Wi-Fi.
+    pub fn call_precheck(&self, now: f64) -> call::Precheck {
+        call::precheck(
+            self.speed.history.last(),
+            &self.latency.stats,
+            self.wifi_in_use(),
+            now,
+        )
+    }
+
+    /// Wi-Fi details when Wi-Fi carries the traffic; `None` on a wired link, even with Wi-Fi joined.
+    pub fn wifi_in_use(&self) -> Option<&WiFiInfo> {
+        let wifi = self.wifi.as_ref()?;
+        match &self.info {
+            Some(i) if i.connection_type != net4nalyzer_traffic::info::ConnectionType::WiFi => None,
+            _ => Some(wifi),
+        }
     }
 
     /// Online devices the user hasn't marked as trusted.

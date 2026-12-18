@@ -17,6 +17,7 @@ use net4nalyzer_security::geoip;
 use net4nalyzer_traffic::{
     apps, bandwidth,
     bandwidth::BandwidthSampler,
+    call,
     connectivity::{Change, ConnectivityLog, Observation},
     dns,
     dns::RecordType,
@@ -246,6 +247,22 @@ impl Workers {
                 if let Some(list) = apps::sample() {
                     handle.update(move |ui, _| ui.apps = Some(list));
                 }
+            });
+        }
+
+        // Meeting-app media every two seconds: detects calls, grades them and notifies.
+        {
+            let handle = handle.clone();
+            let mut sampler = call::MediaSampler::new();
+            every(Duration::from_secs(2), move || {
+                let Some(flows) = sampler.sample() else {
+                    return;
+                };
+                handle.update(move |ui, _| {
+                    if let Some(n) = ui.observe_call(store::now(), flows) {
+                        notify::post_text(&n.title, &n.body);
+                    }
+                });
             });
         }
 

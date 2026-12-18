@@ -1,7 +1,9 @@
 //! Round-trip time to the router and public resolvers, with rolling statistics.
 
+use crate::traceroute::Pinger;
 use net4nalyzer_common::{cmd, store};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Seconds of history kept (Swift: 60 points at one tick per 2 s).
@@ -88,10 +90,20 @@ pub fn compute_stats(series: &[Option<f64>]) -> Option<LatencyStats> {
 
 /// Pings a set of targets and keeps a rolling window of the results.
 /// The app calls [`tick`](Self::tick) every ~2 s from a worker thread.
-#[derive(Debug, Clone)]
 pub struct LatencyMonitor {
     targets: Vec<Target>,
     points: Vec<LatencyPoint>,
+    /// One ICMP socket per host, kept between rounds (see [`crate::traceroute::Pinger`]).
+    pingers: HashMap<String, Option<Pinger>>,
+}
+
+impl std::fmt::Debug for LatencyMonitor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LatencyMonitor")
+            .field("targets", &self.targets)
+            .field("points", &self.points.len())
+            .finish()
+    }
 }
 
 impl Default for LatencyMonitor {
@@ -109,6 +121,7 @@ impl LatencyMonitor {
                 Target::new("Google", "8.8.8.8"),
             ],
             points: Vec::new(),
+            pingers: HashMap::new(),
         }
     }
 
@@ -128,14 +141,31 @@ impl LatencyMonitor {
         }
     }
 
-    /// Pings every target in parallel (blocks up to ~4 s), records and returns the new points.
+    /// Pings every target in parallel (blocks up to ~2 s; ~4 s through `/sbin/ping` when an ICMP
+    /// socket can't be opened), records and returns the new points.
     pub fn tick(&mut self) -> Vec<LatencyPoint> {
+        let hosts: Vec<String> = self.targets.iter().map(|t| t.host.clone()).collect();
+        self.pingers.retain(|h, _| hosts.contains(h));
+        for h in hosts {
+            self.pingers
+                .entry(h)
+                .or_insert_with_key(|h| Pinger::new(h).ok());
+        }
+        let pingers = &mut self.pingers;
         let results: Vec<(String, Option<f64>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = self
-                .targets
-                .iter()
-                .map(|t| (t.label.clone(), s.spawn(|| ping(&t.host))))
-                .collect();
+            let mut handles = Vec::new();
+            let mut by_host: HashMap<&String, &mut Option<Pinger>> = pingers.iter_mut().collect();
+            for t in &self.targets {
+                let pinger = by_host.remove(&t.host);
+                let host = t.host.as_str();
+                handles.push((
+                    t.label.clone(),
+                    s.spawn(move || match pinger {
+                        Some(Some(p)) => p.ping(Duration::from_secs(2)),
+                        _ => ping(host),
+                    }),
+                ));
+            }
             handles
                 .into_iter()
                 .map(|(label, h)| (label, h.join().ok().flatten()))

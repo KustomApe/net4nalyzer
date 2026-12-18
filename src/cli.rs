@@ -54,6 +54,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "speedtest",
         "Download/upload capacity and responsiveness (networkQuality, ~20 s)",
     ),
+    (
+        "callcheck [--no-speedtest]",
+        "Before a call: which kind of video call the line can carry, what stands in the way and what to do",
+    ),
     ("wifi", "SSID, signal, noise, channel and PHY mode"),
     (
         "wifi-scan",
@@ -127,7 +131,7 @@ fn usage() -> String {
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<18} {d}\n"));
     }
-    s.push_str("\nAdd --json to info, lan-check, monitors, geoip, routes, nat, wifi-scan, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
+    s.push_str("\nAdd --json to info, lan-check, monitors, geoip, routes, nat, wifi-scan, callcheck, portmap, usage, uptime, trace, dns, dns-compare, dns-check, wifi, scan, audit, connections or events for machine-readable output.\n");
     s
 }
 
@@ -178,6 +182,7 @@ pub fn run(args: &[String]) -> i32 {
         "dns-compare" => dns_compare(as_json),
         "dns-check" => dns_check(as_json),
         "speedtest" => speed(),
+        "callcheck" => callcheck(rest.contains(&"--no-speedtest"), as_json),
         "wifi" => wifi_cmd(as_json),
         "wifi-scan" => wifi_scan_cmd(as_json),
         "monitors" => monitors_cmd(rest.first() == Some(&"check"), as_json),
@@ -653,6 +658,114 @@ fn speed() -> i32 {
         }
         Err(e) => fail(&e.to_string()),
     }
+}
+
+/// Pings for a few seconds, then runs a speed test (or uses the saved one), and judges the line
+/// for a call. Also lists the meeting apps moving media right now.
+fn callcheck(skip_speedtest: bool, as_json: bool) -> i32 {
+    use net4nalyzer_traffic::call::{self, MediaSampler};
+    use net4nalyzer_traffic::info::ConnectionType;
+
+    let net = info::read();
+    let mut media = MediaSampler::new();
+    media.sample();
+    eprintln!("Measuring latency (about 10 seconds)…");
+    let mut monitor = latency::LatencyMonitor::new();
+    monitor.set_gateway(net.gateway.as_deref());
+    for _ in 0..8 {
+        let started = std::time::Instant::now();
+        monitor.tick();
+        std::thread::sleep(Duration::from_millis(1200).saturating_sub(started.elapsed()));
+    }
+    let flows = media.sample().unwrap_or_default();
+    let stats = monitor.stats();
+    let wifi = (net.connection_type == ConnectionType::WiFi)
+        .then(wifi::read)
+        .flatten();
+    let mut history = speedtest::SpeedTestHistory::load();
+    if !skip_speedtest {
+        eprintln!("Measuring speed (about 20 seconds)…");
+        match speedtest::run(false, None) {
+            Ok(r) => {
+                let _ = history.push(r);
+            }
+            Err(e) => eprintln!("Speed test failed: {e}; using the saved result"),
+        }
+    }
+    let now = net4nalyzer_common::store::now();
+    let pre = call::precheck(history.latest(), &stats, wifi.as_ref(), now);
+    if as_json {
+        json(&serde_json::json!({
+            "tier": pre.tier,
+            "verdict": pre.tier.label(),
+            "level": pre.assessment.level,
+            "issues": pre.assessment.issues,
+            "speed_tested_at": pre.speed_tested_at,
+            "speed": history.latest(),
+            "latency": stats.iter().map(|(t, s)| serde_json::json!({"target": t, "stats": s})).collect::<Vec<_>>(),
+            "meeting_apps": flows,
+        }));
+        return 0;
+    }
+    println!("Verdict: {}", pre.tier.label());
+    if let Some(r) = history.latest() {
+        row(
+            "Speed test",
+            format!(
+                "↓{} ↑{} · {} RPM · {}",
+                format::bitrate(r.download),
+                format::bitrate(r.upload),
+                r.responsiveness.map_or("—".into(), |v| format!("{v:.0}")),
+                format::timestamp(r.date)
+            ),
+        );
+    }
+    for (target, st) in &stats {
+        row(
+            target,
+            format!(
+                "avg {} · jitter {} · loss {:.0}%",
+                format::ms(st.average),
+                format::ms(st.jitter),
+                st.loss_percent
+            ),
+        );
+    }
+    if let Some(w) = &wifi {
+        row(
+            "Wi-Fi",
+            format!(
+                "{} dBm · SNR {} dB · {}",
+                w.rssi.map_or("—".into(), |v| v.to_string()),
+                w.snr().map_or("—".into(), |v| v.to_string()),
+                opt(&w.band)
+            ),
+        );
+    }
+    println!();
+    if pre.assessment.issues.is_empty() {
+        println!("No problems found.");
+    }
+    for i in &pre.assessment.issues {
+        println!("[{}] {}", i.level.label(), i.title);
+        println!("    {}", i.detail);
+        println!("    対処: {}", i.advice);
+    }
+    let active: Vec<_> = flows.iter().filter(|f| f.total() >= 1_000.0).collect();
+    if !active.is_empty() {
+        println!("\nMeeting apps sending media now");
+        for f in active {
+            row(
+                f.app.name(),
+                format!(
+                    "↓{} ↑{}",
+                    format::bitrate(f.download * 8.0),
+                    format::bitrate(f.upload * 8.0)
+                ),
+            );
+        }
+    }
+    0
 }
 
 fn wifi_cmd(as_json: bool) -> i32 {

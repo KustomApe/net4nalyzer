@@ -1,5 +1,6 @@
 //! One module per sidebar section.
 
+mod call;
 mod connections;
 mod dashboard;
 mod devices;
@@ -30,6 +31,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
         Section::Usage => usage::view(s, p),
         Section::SpeedTest => traffic::speed_test(s, p),
         Section::Latency => traffic::latency(s, p),
+        Section::Call => call::view(s, p),
         Section::Uptime => uptime::view(s, p),
         Section::Trace => trace::view(s, p),
         Section::Dns => dns::view(s, p),

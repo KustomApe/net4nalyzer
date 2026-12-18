@@ -165,6 +165,7 @@ pub fn state() -> Ui {
         e.date = now - 3600.0 * (2 + i * 5) as f64;
         ui.log.push_unsaved(e);
     }
+    sample_call(&mut ui, now);
     ui.public_ip = Some(net4nalyzer_traffic::info::fetch_public_ip());
     let mut watcher = ConnectionWatcher::new();
     if let Some(mut snap) = watcher.poll() {
@@ -193,4 +194,81 @@ pub fn state() -> Ui {
         ui.connections = Some(snap);
     }
     ui
+}
+
+/// What a Zoom call looks like: five minutes of media, with Dropbox starting an upload halfway
+/// through, and a shorter Teams call earlier in the day.
+fn sample_call(ui: &mut Ui, now: f64) {
+    use net4nalyzer_traffic::apps::ProcessTraffic;
+    use net4nalyzer_traffic::call::{MediaFlow, MeetingApp};
+    let flow = |app, down: f64, up: f64| MediaFlow {
+        app,
+        download: down,
+        upload: up,
+        processes: vec![(4242, down, up)],
+        server: Some("144.195.20.17:8801".into()),
+        names: vec!["zoom.us".into()],
+    };
+    let real = ui.apps.clone().unwrap_or_default();
+    // Steady pings for the sample, so the headless round's few real ones don't decide it.
+    let measured = std::mem::replace(
+        &mut ui.latency.stats,
+        vec![
+            (
+                net4nalyzer_traffic::latency::ROUTER_LABEL.to_owned(),
+                stats(2.1, 1.6, 0.4),
+            ),
+            ("Cloudflare".to_owned(), stats(9.8, 7.9, 2.3)),
+            ("Google".to_owned(), stats(11.2, 9.0, 2.9)),
+        ],
+    );
+    let dropbox = ProcessTraffic {
+        name: "Dropbox".into(),
+        pid: 777,
+        download: 4_000.0,
+        upload: 420_000.0,
+        app_path: Some("/Applications/Dropbox.app".into()),
+    };
+    // An earlier call that ended.
+    let start = now - 4.0 * 3600.0;
+    for i in 0..400 {
+        let t = start + i as f64 * 2.0;
+        ui.observe_call(t, vec![flow(MeetingApp::Teams, 180_000.0, 120_000.0)]);
+    }
+    ui.observe_call(start + 900.0, Vec::new());
+    ui.observe_call(start + 930.0, Vec::new());
+    // The call in progress.
+    let start = now - 300.0;
+    for i in 0..=150 {
+        let t = start + i as f64 * 2.0;
+        let wobble = ((i as f64) / 7.0).sin();
+        let mut apps = real.clone();
+        let upload = if i > 75 {
+            apps.insert(0, dropbox.clone());
+            90_000.0 + 40_000.0 * wobble
+        } else {
+            160_000.0 + 20_000.0 * wobble
+        };
+        ui.apps = Some(apps);
+        ui.observe_call(
+            t,
+            vec![flow(
+                MeetingApp::Zoom,
+                230_000.0 + 30_000.0 * wobble,
+                upload,
+            )],
+        );
+    }
+    ui.latency.stats = measured;
+}
+
+fn stats(avg: f64, min: f64, jitter: f64) -> net4nalyzer_traffic::latency::LatencyStats {
+    net4nalyzer_traffic::latency::LatencyStats {
+        last: Some(avg),
+        average: Some(avg),
+        min: Some(min),
+        max: Some(avg * 1.6),
+        jitter: Some(jitter),
+        loss_percent: 0.0,
+    }
 }
