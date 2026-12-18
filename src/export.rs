@@ -11,8 +11,10 @@ use net4nalyzer_devices::DeviceBook;
 use net4nalyzer_devices::monitor::MonitorBook;
 use net4nalyzer_security::events::{EventLog, Severity};
 use net4nalyzer_traffic::bandwidth::{BandwidthSampler, BandwidthSnapshot};
+use net4nalyzer_traffic::call::{self, CallMonitor, MediaSampler};
+use net4nalyzer_traffic::call_history::CallHistory;
 use net4nalyzer_traffic::latency::LatencyMonitor;
-use net4nalyzer_traffic::{info, wifi};
+use net4nalyzer_traffic::{apps, info, speedtest, wifi};
 use serde_json::{Value, json};
 
 /// Default port of `metrics --serve`. Listed in the security scope's known ports.
@@ -23,6 +25,7 @@ pub enum Part {
     Bandwidth,
     Ping,
     Wifi,
+    Call,
 }
 
 impl Part {
@@ -31,6 +34,7 @@ impl Part {
             "bandwidth" | "bw" => Part::Bandwidth,
             "ping" | "latency" => Part::Ping,
             "wifi" | "wi-fi" => Part::Wifi,
+            "call" | "calls" => Part::Call,
             _ => return None,
         })
     }
@@ -90,7 +94,7 @@ pub fn parse_options(args: &[&str]) -> Result<Options, String> {
         }
     }
     if o.parts.is_empty() {
-        o.parts = vec![Part::Bandwidth, Part::Ping, Part::Wifi];
+        o.parts = vec![Part::Bandwidth, Part::Ping, Part::Wifi, Part::Call];
     }
     Ok(o)
 }
@@ -100,6 +104,9 @@ struct Collector {
     parts: Vec<Part>,
     bandwidth: BandwidthSampler,
     latency: LatencyMonitor,
+    media: MediaSampler,
+    /// Its history stays in memory: the app records the calls, so they aren't counted twice.
+    calls: CallMonitor,
 }
 
 impl Collector {
@@ -107,13 +114,19 @@ impl Collector {
         let mut bandwidth = BandwidthSampler::new();
         bandwidth.sample();
         let mut latency = LatencyMonitor::new();
-        if parts.contains(&Part::Ping) {
+        if parts.contains(&Part::Ping) || parts.contains(&Part::Call) {
             latency.set_gateway(info::read().gateway.as_deref());
+        }
+        let mut media = MediaSampler::new();
+        if parts.contains(&Part::Call) {
+            media.sample();
         }
         Collector {
             parts: parts.to_vec(),
             bandwidth,
             latency,
+            media,
+            calls: CallMonitor::new(),
         }
     }
 
@@ -125,8 +138,10 @@ impl Collector {
     fn round(&mut self) -> Value {
         let mut out = serde_json::Map::new();
         out.insert("time".into(), json!(store::now()));
-        if self.has(Part::Ping) {
+        if self.has(Part::Ping) || self.has(Part::Call) {
             self.latency.tick();
+        }
+        if self.has(Part::Ping) {
             let ping: serde_json::Map<String, Value> = self
                 .latency
                 .stats()
@@ -140,8 +155,14 @@ impl Collector {
                 .collect();
             out.insert("ping".into(), Value::Object(ping));
         }
-        if self.has(Part::Bandwidth) {
-            let s = self.bandwidth.sample();
+        let snap =
+            (self.has(Part::Bandwidth) || self.has(Part::Call)).then(|| self.bandwidth.sample());
+        let link = snap
+            .as_ref()
+            .map(|s| (s.current.download, s.current.upload));
+        if self.has(Part::Bandwidth)
+            && let Some(s) = snap
+        {
             // Interfaces that never carried a byte (spare en*, idle tunnels) are left out.
             let used: Vec<String> = net4nalyzer_traffic::bandwidth::read_counters()
                 .into_iter()
@@ -162,7 +183,57 @@ impl Collector {
                 },
             );
         }
+        if self.has(Part::Call) {
+            out.insert("call".into(), self.call_round(link));
+        }
         Value::Object(out)
+    }
+
+    /// Meeting-app media since the last round, the call (if any) and its assessment.
+    fn call_round(&mut self, link: Option<(f64, f64)>) -> Value {
+        let now = store::now();
+        let flows = self.media.sample().unwrap_or_default();
+        self.calls.observe(now, flows);
+        let net = info::read();
+        let wifi = (net.connection_type == info::ConnectionType::WiFi)
+            .then(wifi::read)
+            .flatten();
+        // Per-process traffic costs a second of nettop: only while a meeting app moves media.
+        let apps = if self.calls.flows.is_empty() {
+            Vec::new()
+        } else {
+            apps::sample().unwrap_or_default()
+        };
+        let history = speedtest::SpeedTestHistory::load();
+        let stats = self.latency.stats();
+        let assessment = call::assess(&call::Inputs {
+            media: self.calls.media(),
+            link,
+            speed: history.latest(),
+            latency: &stats,
+            wifi: wifi.as_ref(),
+            apps: &apps,
+            now,
+        });
+        let ctx = call::Context {
+            internet: call::internet(&stats),
+            ..Default::default()
+        };
+        self.calls.assessed(now, assessment.clone(), &ctx);
+        let session = self.calls.session.as_ref();
+        json!({
+            "active": session.is_some(),
+            "app": session.map(|s| s.app.id()),
+            "app_name": session.map(|s| s.app.name()),
+            "started": session.map(|s| s.started),
+            "level": session.map(|_| assessment.level.id()),
+            "issues": session.map_or(Vec::new(), |_| assessment.issues.iter().map(|i| json!({
+                "cause": i.cause.id(), "level": i.level.id(), "title": i.title, "advice": i.advice,
+            })).collect()),
+            "media": self.calls.flows.iter().map(|f| json!({
+                "app": f.app.id(), "download_bytes_per_sec": f.download, "upload_bytes_per_sec": f.upload, "server": f.server,
+            })).collect::<Vec<_>>(),
+        })
     }
 }
 
@@ -197,6 +268,26 @@ fn human(v: &Value) -> String {
             None => "Wi-Fi —".into(),
         });
     }
+    if let Some(c) = v.get("call") {
+        parts.push(match c["app_name"].as_str() {
+            Some(app) => {
+                let level = c["level"].as_str().unwrap_or("");
+                let mut t = format!(
+                    "{app} 通話中 {}",
+                    match level {
+                        "poor" => "不安定",
+                        "fair" => "注意",
+                        _ => "良好",
+                    }
+                );
+                if let Some(top) = c["issues"].get(0).and_then(|i| i["title"].as_str()) {
+                    t.push_str(&format!(" ({top})"));
+                }
+                t
+            }
+            None => "通話なし".into(),
+        });
+    }
     parts.join("  ")
 }
 
@@ -206,7 +297,7 @@ pub fn watch(args: &[&str], as_json: bool) -> i32 {
         Ok(o) => o,
         Err(e) => {
             eprintln!(
-                "{e}\nusage: net4nalyzer watch [bandwidth|ping|wifi ...] [--interval SECS] [--count N] [--json]"
+                "{e}\nusage: net4nalyzer watch [bandwidth|ping|wifi|call ...] [--interval SECS] [--count N] [--json]"
             );
             return 2;
         }
@@ -363,6 +454,10 @@ fn render(v: &Value, interfaces: &[(String, u64, u64)]) -> String {
             }
         }
     }
+    if let Some(c) = v.get("call") {
+        render_call(&mut e, c);
+    }
+    render_call_history(&mut e, &CallHistory::load());
     let book = DeviceBook::load();
     e.family(
         "net4nalyzer_devices_online",
@@ -426,6 +521,114 @@ fn render(v: &Value, interfaces: &[(String, u64, u64)]) -> String {
     e.finish()
 }
 
+fn render_call(e: &mut Exposition, c: &Value) {
+    let active = c["app"].as_str();
+    e.family(
+        "net4nalyzer_call_active",
+        "gauge",
+        "1 for the meeting app in a call (media for a few seconds), 0 for the others.",
+    );
+    for app in call::MeetingApp::ALL {
+        e.sample(
+            "net4nalyzer_call_active",
+            &[("app", app.id())],
+            f64::from(u8::from(active == Some(app.id()))),
+        );
+    }
+    let media = c["media"].as_array().cloned().unwrap_or_default();
+    if !media.is_empty() {
+        e.family(
+            "net4nalyzer_call_media_bytes",
+            "gauge",
+            "Media of each meeting app in bytes per second (UDP, DNS/mDNS/QUIC left out).",
+        );
+        for m in &media {
+            let app = m["app"].as_str().unwrap_or("");
+            e.sample(
+                "net4nalyzer_call_media_bytes",
+                &[("app", app), ("direction", "rx")],
+                m["download_bytes_per_sec"].as_f64().unwrap_or(0.0),
+            );
+            e.sample(
+                "net4nalyzer_call_media_bytes",
+                &[("app", app), ("direction", "tx")],
+                m["upload_bytes_per_sec"].as_f64().unwrap_or(0.0),
+            );
+        }
+    }
+    e.family(
+        "net4nalyzer_call_quality",
+        "gauge",
+        "Quality of the call in progress: 0 good, 1 fair, 2 poor (NaN when not in a call).",
+    );
+    let level = match c["level"].as_str() {
+        Some("good") => 0.0,
+        Some("fair") => 1.0,
+        Some("poor") => 2.0,
+        _ => f64::NAN,
+    };
+    e.sample("net4nalyzer_call_quality", &[], level);
+    let issues = c["issues"].as_array().cloned().unwrap_or_default();
+    if !issues.is_empty() {
+        e.family(
+            "net4nalyzer_call_issue",
+            "gauge",
+            "1 for each problem found in the call in progress, by cause and severity.",
+        );
+        for i in &issues {
+            e.sample(
+                "net4nalyzer_call_issue",
+                &[
+                    ("cause", i["cause"].as_str().unwrap_or("")),
+                    ("level", i["level"].as_str().unwrap_or("")),
+                ],
+                1.0,
+            );
+        }
+    }
+}
+
+/// The calls the app recorded, per app: how many and their seconds at each level.
+fn render_call_history(e: &mut Exposition, history: &CallHistory) {
+    let records: Vec<_> = history.records().iter().collect();
+    if records.is_empty() {
+        return;
+    }
+    let apps = net4nalyzer_traffic::call_history::by_app(&records);
+    let id = |name: &str| {
+        call::MeetingApp::ALL
+            .into_iter()
+            .find(|a| a.name() == name)
+            .map_or("other", |a| a.id())
+    };
+    e.family(
+        "net4nalyzer_calls_total",
+        "counter",
+        "Calls recorded by the app (30 s or longer), by meeting app.",
+    );
+    for g in &apps {
+        e.sample(
+            "net4nalyzer_calls_total",
+            &[("app", id(&g.name))],
+            g.calls as f64,
+        );
+    }
+    e.family(
+        "net4nalyzer_call_seconds_total",
+        "counter",
+        "Seconds of recorded calls at each quality level, by meeting app.",
+    );
+    for g in &apps {
+        for level in call::Level::ALL {
+            e.sample(
+                "net4nalyzer_call_seconds_total",
+                &[("app", id(&g.name)), ("level", level.id())],
+                g.seconds[level as usize],
+            );
+        }
+    }
+}
+
 fn counters() -> Vec<(String, u64, u64)> {
     net4nalyzer_traffic::bandwidth::read_counters()
         .into_iter()
@@ -480,7 +683,7 @@ pub fn metrics(args: &[&str]) -> i32 {
         Ok(o) => o,
         Err(e) => {
             eprintln!(
-                "{e}\nusage: net4nalyzer metrics [--serve] [--port N] [--interval SECS] [bandwidth|ping|wifi ...]"
+                "{e}\nusage: net4nalyzer metrics [--serve] [--port N] [--interval SECS] [bandwidth|ping|wifi|call ...]"
             );
             return 2;
         }
@@ -536,7 +739,8 @@ mod tests {
         assert_eq!(o.parts, [Part::Ping, Part::Wifi]);
         assert_eq!((o.interval, o.count), (2.0, Some(3)));
         let d = parse_options(&[]).unwrap();
-        assert_eq!(d.parts.len(), 3);
+        assert_eq!(d.parts.len(), 4);
+        assert_eq!(parse_options(&["call"]).unwrap().parts, [Part::Call]);
         assert_eq!((d.port, d.serve), (METRICS_PORT, false));
         assert!(parse_options(&["--interval", "0.1"]).is_err());
         assert!(parse_options(&["--interval"]).is_err());
@@ -575,6 +779,55 @@ mod tests {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
         assert!(!text.contains("noise"));
+        assert!(!text.contains("net4nalyzer_call_active"));
+
+        let in_call = json!({
+            "time": 0.0,
+            "call": {
+                "active": true, "app": "zoom", "app_name": "Zoom", "level": "poor",
+                "issues": [{"cause": "uplink_busy", "level": "poor", "title": "上り回線が混雑しています"}],
+                "media": [{"app": "zoom", "download_bytes_per_sec": 250000.0, "upload_bytes_per_sec": 120000.0}],
+            },
+        });
+        let text = render(&in_call, &[]);
+        for want in [
+            "net4nalyzer_call_active{app=\"zoom\"} 1\n",
+            "net4nalyzer_call_active{app=\"teams\"} 0\n",
+            "net4nalyzer_call_media_bytes{app=\"zoom\",direction=\"tx\"} 120000\n",
+            "net4nalyzer_call_quality 2\n",
+            "net4nalyzer_call_issue{cause=\"uplink_busy\",level=\"poor\"} 1\n",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in\n{text}");
+        }
+        assert!(human(&in_call).contains("Zoom 通話中 不安定 (上り回線が混雑しています)"));
+        let idle = json!({"time": 0.0, "call": {"active": false, "app": null, "level": null, "issues": [], "media": []}});
+        assert!(render(&idle, &[]).contains("net4nalyzer_call_quality NaN\n"));
+        assert!(human(&idle).contains("通話なし"));
+
+        let mut e = Exposition::default();
+        let mut h = CallHistory::in_memory();
+        h.push(net4nalyzer_traffic::call_history::CallRecord {
+            app: call::MeetingApp::Teams,
+            started: 0.0,
+            ended: 600.0,
+            seconds: [500.0, 40.0, 60.0],
+            downloaded: 0.0,
+            uploaded: 0.0,
+            causes: Vec::new(),
+            hours: Vec::new(),
+            network: None,
+            wired: false,
+            rtt: None,
+            jitter: None,
+            loss: None,
+        });
+        render_call_history(&mut e, &h);
+        let text = e.finish();
+        assert!(
+            text.contains("net4nalyzer_calls_total{app=\"teams\"} 1\n"),
+            "{text}"
+        );
+        assert!(text.contains("net4nalyzer_call_seconds_total{app=\"teams\",level=\"poor\"} 60\n"));
         assert!(human(&v).contains("Router 1.2"));
     }
 }

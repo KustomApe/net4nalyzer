@@ -54,6 +54,23 @@ impl MeetingApp {
         MeetingApp::Browser,
     ];
 
+    /// For metric labels and JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            MeetingApp::Zoom => "zoom",
+            MeetingApp::Teams => "teams",
+            MeetingApp::Meet => "meet",
+            MeetingApp::Webex => "webex",
+            MeetingApp::FaceTime => "facetime",
+            MeetingApp::Slack => "slack",
+            MeetingApp::Discord => "discord",
+            MeetingApp::Line => "line",
+            MeetingApp::Chime => "chime",
+            MeetingApp::Skype => "skype",
+            MeetingApp::Browser => "browser",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             MeetingApp::Zoom => "Zoom",
@@ -491,6 +508,17 @@ pub enum Level {
 }
 
 impl Level {
+    pub const ALL: [Level; 3] = [Level::Good, Level::Fair, Level::Poor];
+
+    /// For metric labels and JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            Level::Good => "good",
+            Level::Fair => "fair",
+            Level::Poor => "poor",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Level::Good => "良好",
@@ -524,6 +552,73 @@ pub enum Cause {
     Band24,
     /// No answer from the internet at all.
     Offline,
+}
+
+impl Cause {
+    pub fn label(self) -> &'static str {
+        use Cause::*;
+        match self {
+            UplinkBusy => "上り回線の混雑",
+            DownlinkBusy => "下り回線の混雑",
+            AppsUploading => "他のアプリの送信",
+            AppsDownloading => "他のアプリの受信",
+            SlowUplink => "上り速度の不足",
+            SlowDownlink => "下り速度の不足",
+            LocalNetwork => "LAN・Wi-Fi の不安定",
+            Latency => "遅延",
+            Jitter => "ジッター",
+            Loss => "パケットロス",
+            Bufferbloat => "バッファーブロート",
+            WeakWifi => "Wi-Fi の電波",
+            SlowWifi => "Wi-Fi のリンク速度",
+            Band24 => "2.4 GHz 帯",
+            Offline => "インターネット断",
+        }
+    }
+
+    /// For metric labels and CSV.
+    pub fn id(self) -> &'static str {
+        use Cause::*;
+        match self {
+            UplinkBusy => "uplink_busy",
+            DownlinkBusy => "downlink_busy",
+            AppsUploading => "apps_uploading",
+            AppsDownloading => "apps_downloading",
+            SlowUplink => "slow_uplink",
+            SlowDownlink => "slow_downlink",
+            LocalNetwork => "local_network",
+            Latency => "latency",
+            Jitter => "jitter",
+            Loss => "loss",
+            Bufferbloat => "bufferbloat",
+            WeakWifi => "weak_wifi",
+            SlowWifi => "slow_wifi",
+            Band24 => "band_2_4ghz",
+            Offline => "offline",
+        }
+    }
+
+    /// One line on what to do, for summaries over many calls.
+    pub fn hint(self) -> &'static str {
+        use Cause::*;
+        match self {
+            UplinkBusy | AppsUploading => {
+                "通話中はクラウド同期やバックアップを止め、ルーターの QoS で会議アプリを優先してください。"
+            }
+            DownlinkBusy | AppsDownloading => {
+                "通話中のストリーミングや更新を避け、同じ回線の他の機器も確認してください。"
+            }
+            SlowUplink | SlowDownlink => "回線やプランの見直しを検討してください。",
+            LocalNetwork | WeakWifi | SlowWifi | Band24 => {
+                "有線 LAN にするか、ルーターに近い場所で 5 / 6 GHz に接続してください。"
+            }
+            Latency | Jitter | Loss => {
+                "回線側の問題です。時間帯で変わるなら混雑、続くなら回線事業者への相談を検討してください。"
+            }
+            Bufferbloat => "ルーターの SQM (fq_codel / CAKE) を有効にしてください。",
+            Offline => "「接続履歴」で断の範囲と時間を確認してください。",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -623,7 +718,7 @@ fn mbps(bits: f64) -> String {
 
 /// The internet targets' statistics combined: the better of them, so one resolver dropping ICMP
 /// doesn't look like loss.
-fn internet(latency: &[(String, LatencyStats)]) -> Option<LatencyStats> {
+pub fn internet(latency: &[(String, LatencyStats)]) -> Option<LatencyStats> {
     let others: Vec<&LatencyStats> = latency
         .iter()
         .filter(|(l, _)| l != ROUTER_LABEL)
@@ -1136,6 +1231,71 @@ pub struct CallSession {
     pub uploaded: f64,
     /// Every cause seen, with how many readings it was present.
     pub causes: Vec<(Cause, u32)>,
+    /// Seconds at each level per local hour of day (0-23).
+    pub hours: Vec<(u8, [f64; 3])>,
+    /// The Wi-Fi network's name, "有線 LAN" and so on; the first one seen in the call.
+    pub network: Option<String>,
+    pub wired: bool,
+    /// Sums of the internet path's average RTT, jitter and loss over the readings, and how many.
+    pub path: PathSums,
+}
+
+/// Running sums for the call's average round trip, jitter and loss.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PathSums {
+    pub rtt: f64,
+    pub rtt_n: u32,
+    pub jitter: f64,
+    pub jitter_n: u32,
+    pub loss: f64,
+    pub loss_n: u32,
+}
+
+impl PathSums {
+    fn add(&mut self, s: &LatencyStats) {
+        if let Some(v) = s.average {
+            self.rtt += v;
+            self.rtt_n += 1;
+        }
+        if let Some(v) = s.jitter {
+            self.jitter += v;
+            self.jitter_n += 1;
+        }
+        self.loss += s.loss_percent;
+        self.loss_n += 1;
+    }
+
+    fn mean(sum: f64, n: u32) -> Option<f64> {
+        (n > 0).then(|| sum / f64::from(n))
+    }
+
+    pub fn rtt(&self) -> Option<f64> {
+        Self::mean(self.rtt, self.rtt_n)
+    }
+
+    pub fn jitter(&self) -> Option<f64> {
+        Self::mean(self.jitter, self.jitter_n)
+    }
+
+    pub fn loss(&self) -> Option<f64> {
+        Self::mean(self.loss, self.loss_n)
+    }
+}
+
+/// Where the call runs, given with each assessment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Context {
+    /// The internet path's ping statistics (see [`internet`]).
+    pub internet: Option<LatencyStats>,
+    pub network: Option<String>,
+    pub wired: bool,
+}
+
+/// The local hour of day (0-23) `unix` falls in.
+pub fn hour_of_day(unix: f64) -> u8 {
+    ((unix - format::day_start(unix)) / 3600.0)
+        .floor()
+        .clamp(0.0, 23.0) as u8
 }
 
 impl CallSession {
@@ -1149,6 +1309,10 @@ impl CallSession {
             downloaded: 0.0,
             uploaded: 0.0,
             causes: Vec::new(),
+            hours: Vec::new(),
+            network: None,
+            wired: false,
+            path: PathSums::default(),
         }
     }
 
@@ -1185,6 +1349,8 @@ pub struct CallMonitor {
     poor_streak: u32,
     notified: HashMap<Cause, f64>,
     last_time: Option<f64>,
+    /// Finished calls; in memory unless replaced with a loaded one.
+    pub history: crate::call_history::CallHistory,
 }
 
 impl CallMonitor {
@@ -1210,7 +1376,10 @@ impl CallMonitor {
             }
             Some(CallEvent::Ended(_)) => {
                 if let Some(mut s) = self.session.take() {
-                    s.ended = Some(now);
+                    // The quiet tail before the end isn't part of the call.
+                    s.ended = Some(self.tracker.last_media.clamp(s.started, now));
+                    self.history
+                        .push(crate::call_history::CallRecord::from_session(&s));
                     self.last = Some(s);
                 }
             }
@@ -1221,7 +1390,7 @@ impl CallMonitor {
 
     /// Records the latest assessment; returns a notification when the call has been poor for a
     /// while and the main cause wasn't reported recently.
-    pub fn assessed(&mut self, now: f64, assessment: Assessment) -> Option<Notice> {
+    pub fn assessed(&mut self, now: f64, assessment: Assessment, ctx: &Context) -> Option<Notice> {
         let elapsed = self.last_time.map_or(0.0, |t| (now - t).clamp(0.0, 10.0));
         self.last_time = Some(now);
         let media = self.media().cloned();
@@ -1244,6 +1413,22 @@ impl CallMonitor {
                 session.timeline.pop_front();
             }
             session.seconds[assessment.level as usize] += elapsed;
+            let hour = hour_of_day(now);
+            match session.hours.iter_mut().find(|h| h.0 == hour) {
+                Some(h) => h.1[assessment.level as usize] += elapsed,
+                None => {
+                    let mut secs = [0.0; 3];
+                    secs[assessment.level as usize] = elapsed;
+                    session.hours.push((hour, secs));
+                }
+            }
+            if session.network.is_none() {
+                session.network = ctx.network.clone();
+                session.wired = ctx.wired;
+            }
+            if let Some(i) = &ctx.internet {
+                session.path.add(i);
+            }
             session.downloaded += down * elapsed;
             session.uploaded += up * elapsed;
             for i in &assessment.issues {
@@ -1657,7 +1842,7 @@ mod tests {
         for i in 0..10 {
             let t = 4.0 + 2.0 * i as f64;
             m.observe(t, zoom.clone());
-            if let Some(n) = m.assessed(t, poor.clone()) {
+            if let Some(n) = m.assessed(t, poor.clone(), &Context::default()) {
                 assert!(n.title.starts_with("Zoom"));
                 notices += 1;
             }
@@ -1674,7 +1859,8 @@ mod tests {
             Some(CallEvent::Ended(MeetingApp::Zoom))
         );
         assert!(m.session.is_none());
-        assert_eq!(m.last.as_ref().unwrap().ended, Some(50.0));
+        // It ends at the last media reading, not after the quiet.
+        assert_eq!(m.last.as_ref().unwrap().ended, Some(22.0));
     }
 
     #[test]

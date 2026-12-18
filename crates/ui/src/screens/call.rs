@@ -3,6 +3,7 @@
 
 use net4nalyzer_common::{format, store};
 use net4nalyzer_traffic::call::{self, Assessment, CallSession, Level, MeetingApp};
+use net4nalyzer_traffic::call_history::{self, CallHistory};
 use rune::{Color, El, col, row, spacer};
 
 use crate::theme::{self, Palette};
@@ -352,61 +353,210 @@ fn precheck_card(s: &Ui, p: &Palette, now: f64) -> El {
         ))
 }
 
-fn last_call(p: &Palette, last: &CallSession) -> El {
-    let mut causes = last.causes.clone();
-    causes.sort_by_key(|c| std::cmp::Reverse(c.1));
-    let words: Vec<String> = causes
-        .iter()
-        .take(3)
-        .map(|(c, n)| format!("{} ({n} 回)", cause_label(*c)))
-        .collect();
-    let share = last.poor_share() * 100.0;
-    card(p, Some("前回の通話"))
-        .child(info_row(p, "アプリ", Some(last.app.name().to_owned())))
-        .child(info_row(
-            p,
-            "時間",
-            Some(format!(
-                "{} から {}",
-                format::timestamp(last.started),
-                format::duration(last.duration(last.ended.unwrap_or(last.started)))
-            )),
-        ))
-        .child(info_row(
-            p,
-            "不安定だった時間",
-            Some(format!("{share:.0}%")),
-        ))
-        .child(info_row(
-            p,
-            "主な原因",
-            Some(if words.is_empty() {
-                "なし".to_owned()
-            } else {
-                words.join("、")
-            }),
-        ))
+const RANGES: [(&str, Option<f64>); 3] = [
+    ("7 日", Some(7.0 * 86_400.0)),
+    ("30 日", Some(30.0 * 86_400.0)),
+    ("すべて", None),
+];
+
+fn minutes_axis(v: f64) -> String {
+    format!("{:.0} 分", v / 60.0)
 }
 
-pub fn cause_label(c: call::Cause) -> &'static str {
-    use call::Cause::*;
-    match c {
-        UplinkBusy => "上り回線の混雑",
-        DownlinkBusy => "下り回線の混雑",
-        AppsUploading => "他のアプリの送信",
-        AppsDownloading => "他のアプリの受信",
-        SlowUplink => "上り速度の不足",
-        SlowDownlink => "下り速度の不足",
-        LocalNetwork => "LAN・Wi-Fi の不安定",
-        Latency => "遅延",
-        Jitter => "ジッター",
-        Loss => "パケットロス",
-        Bufferbloat => "バッファーブロート",
-        WeakWifi => "Wi-Fi の電波",
-        SlowWifi => "Wi-Fi のリンク速度",
-        Band24 => "2.4 GHz 帯",
-        Offline => "インターネット断",
+/// Finished calls: totals, findings, time of day, networks and the latest calls.
+fn history(s: &Ui, p: &Palette, now: f64) -> El {
+    let range = s.view.call_range.min(RANGES.len() - 1);
+    let from = RANGES[range].1.map_or(f64::MIN, |span| now - span);
+    let records = s.call.history.since(from);
+    let mut c = card(p, Some("通話の履歴と傾向")).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(segmented(
+                p,
+                "call-range",
+                &RANGES.map(|r| r.0),
+                range,
+                |s: &mut Ui, i| s.view.call_range = i,
+            ))
+            .child(spacer())
+            .child(s.call_message.as_ref().map_or_else(spacer, |m| {
+                label(m.clone(), theme::CAPTION, p.secondary).truncate()
+            }))
+            .child({
+                let csv = CallHistory::to_csv(&records);
+                button(
+                    p,
+                    "call-csv",
+                    "CSV 書き出し",
+                    false,
+                    !records.is_empty(),
+                    move |_: &mut Ui, tx| {
+                        crate::save_csv(
+                            tx,
+                            CallHistory::csv_filename(),
+                            csv.clone(),
+                            |s: &mut Ui| &mut s.call_message,
+                        );
+                    },
+                )
+            }),
+    );
+    if records.is_empty() {
+        return c.child(para(
+            "この期間の通話はまだありません。30 秒以上の通話が終わるたびに記録します。",
+            theme::BODY,
+            p.secondary,
+        ));
     }
+
+    let all = call_history::total(&records);
+    c = c.child(tiles([
+        stat_tile(
+            p,
+            "通話",
+            format!("{} 件", all.calls),
+            Some(format!("合計 {}", format::duration(all.total()))),
+            p.accent,
+        ),
+        stat_tile(
+            p,
+            "不安定だった時間",
+            format!("{:.0}%", all.poor_share() * 100.0),
+            Some(format::duration(all.seconds[2])),
+            match all.poor_share() {
+                v if v >= 0.1 => p.bad,
+                v if v >= 0.03 => p.warn,
+                _ => p.good,
+            },
+        ),
+        stat_tile(
+            p,
+            "よく使うアプリ",
+            call_history::by_app(&records)
+                .first()
+                .map_or("—".to_owned(), |g| g.name.clone()),
+            call_history::by_app(&records)
+                .first()
+                .map(|g| format!("{} 件", g.calls)),
+            p.secondary,
+        ),
+    ]));
+
+    let mut found = col().w_full().gap(8.0);
+    for line in call_history::insights(&records) {
+        found = found.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .child(label("•", theme::BODY, p.accent))
+                .child(para(line, theme::BODY, p.text).grow(1.0).min_w(0.0)),
+        );
+    }
+    c = c.child(found).child(divider(p));
+
+    // Minutes of call per hour of day, the unstable part on top.
+    let hours = call_history::by_hour(&records);
+    let bars: Vec<(String, f64, f64)> = hours
+        .iter()
+        .enumerate()
+        .map(|(h, secs)| (format!("{h}時"), secs[0] + secs[1], secs[2]))
+        .collect();
+    c = c
+        .child(label("時間帯ごとの通話時間", theme::HEADLINE, p.secondary))
+        .child(stacked_bars(
+            p,
+            bars,
+            (p.good.alpha(0.6), p.bad),
+            minutes_axis,
+            110.0,
+            3,
+        ))
+        .child(
+            row()
+                .gap(14.0)
+                .child(legend(p, p.good, "安定"))
+                .child(legend(p, p.bad, "不安定")),
+        )
+        .child(divider(p));
+
+    let nets = call_history::by_network(&records);
+    let causes = call_history::top_causes(&records);
+    c = c
+        .child(label("ネットワーク別", theme::HEADLINE, p.secondary))
+        .child(table(
+            p,
+            &[
+                column_rest("ネットワーク"),
+                column_right("通話", 70.0),
+                column_right("時間", 110.0),
+                column_right("不安定", 90.0),
+            ],
+            nets.iter()
+                .map(|g| {
+                    vec![
+                        cell_text(p, &g.name),
+                        cell_num(p, format!("{} 件", g.calls)),
+                        cell_num(p, format::duration(g.total())),
+                        cell_num(p, format!("{:.0}%", g.poor_share() * 100.0)),
+                    ]
+                })
+                .collect(),
+        ));
+    if !causes.is_empty() {
+        c = c.child(info_row(
+            p,
+            "多い原因",
+            Some(
+                causes
+                    .iter()
+                    .take(4)
+                    .map(|(cause, n)| format!("{} ({n} 件)", cause.label()))
+                    .collect::<Vec<_>>()
+                    .join("、"),
+            ),
+        ));
+    }
+
+    let latest: Vec<&&call_history::CallRecord> = records.iter().rev().take(20).collect();
+    c.child(divider(p))
+        .child(label("最近の通話", theme::HEADLINE, p.secondary))
+        .child(table(
+            p,
+            &[
+                column("開始", 150.0),
+                column("アプリ", 140.0),
+                column_right("時間", 90.0),
+                column("品質", 70.0),
+                column_right("不安定", 70.0),
+                column_rest("主な原因"),
+                column("ネットワーク", 130.0),
+            ],
+            latest
+                .iter()
+                .map(|r| {
+                    let level = r.level();
+                    vec![
+                        cell_num(p, format::timestamp(r.started)),
+                        cell_text(p, r.app.name()),
+                        cell_num(p, format::duration(r.duration())),
+                        label(level.label(), theme::BODY, tint(p, level)),
+                        cell_num(p, format!("{:.0}%", r.poor_share() * 100.0)),
+                        cell_dim(
+                            p,
+                            r.main_causes()
+                                .iter()
+                                .map(|c| c.label())
+                                .collect::<Vec<_>>()
+                                .join("、"),
+                        ),
+                        cell_dim(p, r.place()),
+                    ]
+                })
+                .collect(),
+        ))
 }
 
 fn tips(p: &Palette) -> El {
@@ -493,9 +643,7 @@ pub fn view(s: &Ui, p: &Palette) -> El {
             p.bad,
         ));
     }
-    if let Some(last) = &s.call.last {
-        page = page.child(last_call(p, last));
-    }
+    page = page.child(history(s, p, now));
     page.child(tips(p)).child(row().child(link_button(
         p,
         "call-wifi",

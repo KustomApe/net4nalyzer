@@ -22,9 +22,9 @@
 - **接続先の国・AS**: 「接続・待ち受け」の接続先に国と AS 番号・組織名 (例: AS13335 Cloudflare) を表示し、国・AS 別に集計。指定した国・AS との通信をセキュリティログで警告。データベース (IPtoASN、パブリックドメイン) は週 1 回更新し、オフラインで引きます。
 - **死活監視**: 登録した URL・ホスト:ポートを定期的に確認 (HTTP の応答コードと応答時間の内訳、TCP 接続、TLS 証明書の期限)。応答時間グラフと稼働率、ダウン・復旧・証明書期限 14 日前の通知、メニューバーにダウン数を表示。
 - **不正な DHCP・RA の検知**: DHCP サーバーが複数応答したら重大として記録・通知、IPv6 のルーター広告の送信元が増えたり MAC が変わったら記録。キャプティブポータルの有無も表示。
-- **書き出し**: `net4nalyzer watch --json` で速度・遅延・Wi-Fi を JSON Lines で出力し、`net4nalyzer metrics --serve` で Prometheus の `/metrics` を 127.0.0.1 に公開 (既定はオフ)。
+- **書き出し**: `net4nalyzer watch --json` で速度・遅延・Wi-Fi・通話を JSON Lines で出力し、`net4nalyzer metrics --serve` で Prometheus の `/metrics` を 127.0.0.1 に公開 (既定はオフ)。
 - **遅延**: ルーター・1.1.1.1・8.8.8.8 に 2 秒ごとに ping (宛先ごとに 1 つの ICMP ソケットを使い続けるので、MAP-E・DS-Lite でもロスを誤検出しません)。平均・最小・最大・ジッター・パケットロス。
-- **通話品質**: Zoom・Teams・Google Meet・Webex・FaceTime・Slack・Discord・LINE・Amazon Chime・Skype とブラウザの通話 (WebRTC) を自動で検出し、通話の送受信・回線の使用率・遅延・Wi-Fi・他のアプリの通信から品質を判定。品質が落ちると原因 (上りの混雑と送信元のアプリ、LAN か回線か、バッファーブロート、Wi-Fi など) と対処を通知します。通話前チェックで、回線がどの通話 (HD ビデオ / ビデオ / 音声のみ) に耐えるかを判定 (`net4nalyzer callcheck`)。
+- **通話品質**: Zoom・Teams・Google Meet・Webex・FaceTime・Slack・Discord・LINE・Amazon Chime・Skype とブラウザの通話 (WebRTC) を自動で検出し、通話の送受信・回線の使用率・遅延・Wi-Fi・他のアプリの通信から品質を判定。品質が落ちると原因 (上りの混雑と送信元のアプリ、LAN か回線か、バッファーブロート、Wi-Fi など) と対処を通知します。通話前チェックで、回線がどの通話 (HD ビデオ / ビデオ / 音声のみ) に耐えるかを判定 (`net4nalyzer callcheck`)。終わった通話は履歴に残し、時間帯・ネットワーク・原因ごとの傾向 (「18〜21 時は不安定 32%」「この Wi-Fi では 32%、有線では 2%」) を表示 (`net4nalyzer calls`、CSV 書き出し)。
 - **接続履歴**: インターネット接続の断・復旧を常時記録。ルーターまでの断 (LAN)・回線の断・DNS のみの断を区別し、日・7 日・30 日の稼働率と過去 7 日のタイムライン、障害一覧 (CSV 書き出し)。復旧時に通知。
 - **経路 (トレース)**: 宛先までのホップごとの応答時間・ゆらぎ・パケットロスを MTR のように継続して表示。遅延やロスの急増を色で強調。
 - **DNS 診断**: 名前とレコード種別 (A/AAAA/CNAME/MX/TXT/NS) を、システムの DNS と主要な公開 DNS に同時に問い合わせて応答・応答時間・TTL を比較。DNS サーバーの速度比較 (中央値・p95)、存在しない名前への応答 (リダイレクト) や応答の書き換えの検知、暗号化 DNS の構成プロファイルの有無。
@@ -68,14 +68,15 @@ cargo run -- --snap out.png --scene security     # ウィンドウを開かず�
 ## 計測値の書き出し (JSON Lines・Prometheus)
 
 ```sh
-net4nalyzer watch --json                          # 5 秒ごとに速度・遅延・Wi-Fi を 1 行の JSON で出力
+net4nalyzer watch --json                          # 5 秒ごとに速度・遅延・Wi-Fi・通話を 1 行の JSON で出力
+net4nalyzer watch call --interval 2               # 通話中のアプリと品質だけ
 net4nalyzer watch ping wifi --interval 2 --count 30 --json > log.jsonl
 net4nalyzer metrics                               # Prometheus のテキスト形式で 1 回出力
 net4nalyzer metrics --serve                       # http://127.0.0.1:9877/metrics で待ち受け (Ctrl-C で終了)
 net4nalyzer metrics --serve --port 9100 --interval 15
 ```
 
-`watch` は対象 (`bandwidth`・`ping`・`wifi`、省略時はすべて)・`--interval` (秒、既定 5)・`--count` を指定できます。`--json` を付けないと読みやすい 1 行表示になります。
+`watch` は対象 (`bandwidth`・`ping`・`wifi`・`call`、省略時はすべて)・`--interval` (秒、既定 5)・`--count` を指定できます。`--json` を付けないと読みやすい 1 行表示になります。
 
 `metrics --serve` は 127.0.0.1 だけで待ち受けるので、ほかの機器からは届きません。起動したときだけ動きます (既定はオフ)。ポート 9877 はセキュリティ診断の既知のポートに登録してあります。Prometheus の設定例:
 
@@ -96,5 +97,9 @@ scrape_configs:
 | `net4nalyzer_devices_online` | 最後のスキャンでオンラインだった LAN の機器の数 |
 | `net4nalyzer_security_events_total{severity}` | セキュリティログのイベント数 (`info`・`warning`・`critical`) |
 | `net4nalyzer_monitor_up{name,target}`・`net4nalyzer_monitor_response_ms{name,target}` | 死活監視の結果と応答時間 |
+| `net4nalyzer_call_active{app}` | 通話中の会議アプリなら 1 (`zoom`・`teams`・`meet`・`webex`・`facetime`・`slack`・`discord`・`line`・`chime`・`skype`・`browser`) |
+| `net4nalyzer_call_media_bytes{app,direction}` | 会議アプリのメディアの速度 (バイト/秒) |
+| `net4nalyzer_call_quality`・`net4nalyzer_call_issue{cause,level}` | 通話中の品質 (0 良好・1 注意・2 不安定、通話していなければ NaN) と見つかった問題 |
+| `net4nalyzer_calls_total{app}`・`net4nalyzer_call_seconds_total{app,level}` | アプリが記録した通話の数と、品質ごとの通話時間 |
 
 構成は [audio4nalyzer](https://github.com/KustomApe/audio4nalyzer) にならい、crates/ に層ごとのクレート、packaging/ に Info.plist・アイコン・Homebrew の Cask と Formula、scripts/ にビルド用のスクリプトを置いています。詳しくは [開発](./docs/development.md) を参照してください。
