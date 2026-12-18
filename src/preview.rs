@@ -260,6 +260,61 @@ fn sample_call(ui: &mut Ui, now: f64) {
         );
     }
     ui.latency.stats = measured;
+    sample_history(ui, now);
+}
+
+/// Two weeks of calls: evenings on a crowded 2.4 GHz Wi-Fi go wrong, daytime calls on the wired
+/// LAN are fine.
+fn sample_history(ui: &mut Ui, now: f64) {
+    use net4nalyzer_traffic::call::{Cause, MeetingApp};
+    use net4nalyzer_traffic::call_history::CallRecord;
+    let day = net4nalyzer_common::format::day_start(now);
+    let apps = [MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
+    for d in (1..15).rev() {
+        for (k, (hour, minutes, poor, net)) in [
+            (10u8, 45.0, 0.01, "有線 LAN"),
+            (14, 30.0, 0.03, "有線 LAN"),
+            (19, 40.0, 0.32, "Home-2.4G"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if (d + k) % 4 == 0 {
+                continue;
+            }
+            let start = day - d as f64 * 86_400.0 + f64::from(hour) * 3600.0;
+            let total = minutes * 60.0;
+            let secs = [
+                total * (1.0 - poor) * 0.9,
+                total * (1.0 - poor) * 0.1,
+                total * poor,
+            ];
+            let causes = if poor > 0.1 {
+                vec![
+                    (Cause::UplinkBusy, (total * poor / 2.0) as u32),
+                    (Cause::Band24, (total / 2.0) as u32),
+                    (Cause::Jitter, (total * poor / 4.0) as u32),
+                ]
+            } else {
+                vec![(Cause::AppsUploading, (total * 0.02) as u32)]
+            };
+            ui.call.history.push(CallRecord {
+                app: apps[(d + k) % apps.len()],
+                started: start,
+                ended: start + total,
+                seconds: secs,
+                downloaded: total * 220_000.0,
+                uploaded: total * 120_000.0,
+                causes,
+                hours: vec![(hour, secs)],
+                network: Some(net.to_owned()),
+                wired: net == "有線 LAN",
+                rtt: Some(if poor > 0.1 { 48.0 } else { 9.0 }),
+                jitter: Some(if poor > 0.1 { 24.0 } else { 1.5 }),
+                loss: Some(if poor > 0.1 { 1.2 } else { 0.0 }),
+            });
+        }
+    }
 }
 
 fn stats(avg: f64, min: f64, jitter: f64) -> net4nalyzer_traffic::latency::LatencyStats {

@@ -12,6 +12,7 @@
 //! - [`call`]: meeting-app calls: [`call::MediaSampler`] (media rates from `nettop -m udp`),
 //!   [`call::CallTracker`] / [`call::CallMonitor`] (start, end, timeline, notifications),
 //!   [`call::assess`] and [`call::precheck`] (quality, causes and advice).
+//! - [`call_history`]: finished calls (`calls.json`) and their trends by hour, network, app and cause.
 //! - [`speedtest`]: [`speedtest::run`] (`networkQuality -c`), [`speedtest::parse_result`] and the persisted
 //!   [`speedtest::SpeedTestHistory`] (`speedtests.json`).
 //! - [`wifi`]: [`wifi::read`] (CoreWLAN, `None` when not associated), [`wifi::interface_name`] and
@@ -40,6 +41,7 @@ pub mod address;
 pub mod apps;
 pub mod bandwidth;
 pub mod call;
+pub mod call_history;
 pub mod connectivity;
 pub mod dns;
 pub mod info;
